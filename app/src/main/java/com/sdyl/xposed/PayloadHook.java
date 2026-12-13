@@ -52,17 +52,19 @@ public final class PayloadHook {
         XLog.i("payload", "IMEI 与上传载荷裁剪 hook 已安装");
     }
 
-    private static void hookWorkItemsImei(ClassLoader cl) {
+    private static void hookWorkItemsImei(final ClassLoader cl) {
         Class<?> boCls = XposedHelpers.findClass(CLS_UPLOAD_BO, cl);
         XposedBridge.hookAllMethods(boCls, "getWorkItems", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
+                if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
                 applyImeiToUploadWorks(p.args.length >= 2 ? p.args[1] : null, p.getResult());
             }
         });
         XposedBridge.hookAllMethods(boCls, "getOnlineSpotWorkItems", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
+                if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
                 applyImeiToUploadWorks(p.args.length >= 1 ? p.args[0] : null, p.getResult());
             }
         });
@@ -89,11 +91,12 @@ public final class PayloadHook {
         }
     }
 
-    private static void hookDeviceImei(ClassLoader cl) {
+    private static void hookDeviceImei(final ClassLoader cl) {
         Class<?> devCls = XposedHelpers.findClass(CLS_DEVICE_INFO, cl);
         XposedBridge.hookAllMethods(devCls, "getImeiWithManual", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
+                if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
                 String def = ModuleConfig.getDefaultImei();
                 if (!TextUtils.isEmpty(def)) {
                     p.setResult(def);
@@ -102,11 +105,12 @@ public final class PayloadHook {
         });
     }
 
-    private static void hookUploadBosScope(ClassLoader cl) {
+    private static void hookUploadBosScope(final ClassLoader cl) {
         Class<?> bosCls = XposedHelpers.findClass(CLS_UPLOAD_BOS, cl);
         XposedBridge.hookAllConstructors(bosCls, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
+                if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
                 PendingScope scope = pendingScope;
                 if (scope == null) return;
                 if (System.currentTimeMillis() - scope.createdAt > 15_000L) {

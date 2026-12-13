@@ -3,6 +3,11 @@ package com.sdyl.xposed;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
+import java.util.Set;
+
+import de.robv.android.xposed.XposedHelpers;
+
 /**
  * 模块持久化配置（保存在目标 App 私有 SharedPreferences 中，重启不丢失）。
  *
@@ -16,6 +21,7 @@ public final class ModuleConfig {
     private static final String KEY_FORCE_OFFLINE = "force_offline";
     private static final String KEY_SHOW_COMPLETED = "show_completed";
     private static final String KEY_DEFAULT_IMEI = "default_imei";
+    private static final String KEY_WHITELIST_RAW = "whitelist_staff_codes";
     private static final String PREFIX_AREA_IMEI = "area_imei|";
     private static final String PREFIX_WORK_IMEI = "work_imei|";
 
@@ -26,6 +32,8 @@ public final class ModuleConfig {
     private static volatile boolean forceOffline = true;
     private static volatile boolean showCompleted = true;
     private static volatile String defaultImei = "";
+    private static volatile String whitelistRaw = "";
+    private static volatile Set<String> whitelistSet = Collections.emptySet();
 
     private ModuleConfig() {}
 
@@ -38,6 +46,8 @@ public final class ModuleConfig {
             forceOffline = sp.getBoolean(KEY_FORCE_OFFLINE, true);
             showCompleted = sp.getBoolean(KEY_SHOW_COMPLETED, true);
             defaultImei = sp.getString(KEY_DEFAULT_IMEI, "");
+            whitelistRaw = sp.getString(KEY_WHITELIST_RAW, "");
+            whitelistSet = WhitelistRules.parse(whitelistRaw);
         }
     }
 
@@ -132,6 +142,60 @@ public final class ModuleConfig {
         } else {
             sp.edit().putString(key, clean).apply();
         }
+    }
+
+    public static String getWhitelistRaw() {
+        return whitelistRaw == null ? "" : whitelistRaw;
+    }
+
+    public static Set<String> getWhitelistCodes() {
+        return whitelistSet == null ? Collections.emptySet() : whitelistSet;
+    }
+
+    public static void setWhitelistRaw(String raw) {
+        String clean = raw == null ? "" : raw.trim();
+        whitelistRaw = clean;
+        whitelistSet = WhitelistRules.parse(clean);
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putString(KEY_WHITELIST_RAW, clean).apply();
+        XLog.i("cfg", "WHITELIST updated, count=" + whitelistSet.size());
+    }
+
+    /**
+     * 动态判断当前登录用户工号是否在功能白名单中。
+     * 严格白名单模式：未配置任何工号或账号未命中时返回 false，所有模块功能与界面均不生效。
+     */
+    public static boolean isCurrentUserWhitelisted(ClassLoader cl) {
+        Set<String> allowed = whitelistSet;
+        if (allowed == null || allowed.isEmpty()) return false;
+        ClassLoader loader = cl;
+        if (loader == null) {
+            Context c = appContext;
+            loader = c == null ? null : c.getClassLoader();
+        }
+        if (loader == null) return false;
+        try {
+            Class<?> appCls = XposedHelpers.findClass(PatrolBridge.CLS_APP, loader);
+            Object acc = XposedHelpers.callStaticMethod(appCls, "getAccountInfo");
+            if (acc == null) return false;
+            String staffCode = readAccountString(acc, "getStaffCode", "staffCode");
+            String userName = readAccountString(acc, "getUserName", "userName");
+            return WhitelistRules.isAllowed(allowed, staffCode, userName);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String readAccountString(Object acc, String getter, String field) {
+        try {
+            Object v = XposedHelpers.callMethod(acc, getter);
+            if (v != null) return String.valueOf(v);
+        } catch (Throwable ignored) {}
+        try {
+            Object v = XposedHelpers.getObjectField(acc, field);
+            if (v != null) return String.valueOf(v);
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     /**

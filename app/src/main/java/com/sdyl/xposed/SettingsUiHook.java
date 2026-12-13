@@ -30,27 +30,41 @@ public final class SettingsUiHook {
 
     public static void install(final ClassLoader cl) {
         Class<?> cls = XposedHelpers.findClass(CLS_SETTING_ACT, cl);
-        XposedBridge.hookAllMethods(cls, "initView", new XC_MethodHook() {
+        XC_MethodHook syncHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 try {
                     if (p.thisObject instanceof Activity) {
-                        injectSection((Activity) p.thisObject, cl);
+                        syncSection((Activity) p.thisObject, cl);
                     }
                 } catch (Throwable t) {
-                    XLog.e("settings", "inject settings section failed", t);
+                    XLog.e("settings", "sync settings section failed", t);
                 }
             }
-        });
+        };
+        XposedBridge.hookAllMethods(cls, "initView", syncHook);
+        XposedBridge.hookAllMethods(cls, "onResume", syncHook);
         XLog.i("settings", "巡检设置页原生风格面板 hook 已安装");
     }
 
-    private static void injectSection(final Activity act, final ClassLoader cl) {
-        UiKit.syncHostColors(act);
+    private static void syncSection(final Activity act, final ClassLoader cl) {
         View decor = act.getWindow() == null ? null : act.getWindow().getDecorView();
         if (decor == null) return;
         ViewGroup container = findContainer(decor);
-        if (container == null || container.findViewWithTag(TAG_PANEL) != null) return;
+        if (container == null) return;
+        View existing = container.findViewWithTag(TAG_PANEL);
+        if (!ModuleConfig.isCurrentUserWhitelisted(cl)) {
+            if (existing != null) {
+                container.removeView(existing);
+            }
+            return;
+        }
+        if (existing != null) return;
+        injectSection(act, cl, container);
+    }
+
+    private static void injectSection(final Activity act, final ClassLoader cl, final ViewGroup container) {
+        UiKit.syncHostColors(act);
 
         LinearLayout section = new LinearLayout(act);
         section.setTag(TAG_PANEL);

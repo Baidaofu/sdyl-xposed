@@ -97,8 +97,8 @@ public final class LongPressHooks {
                         Context ctx = tvState != null ? tvState.getContext() : (itemView != null ? itemView.getContext() : null);
                         PatrolDialogs.showCancelClaimDialog(ctx, cl, task);
                     };
-                    bindLongClick(tvState, open);
-                    bindLongClick(itemView, open);
+                    bindLongClick(cl, tvState, open);
+                    bindLongClick(cl, itemView, open);
                 } catch (Throwable t) {
                     XLog.e("longpress", "hookHomeTaskStateButton failed", t);
                 }
@@ -134,12 +134,12 @@ public final class LongPressHooks {
                         }
                     };
 
-                    bindLongClick(tvStartEnd, openStartOrEnd);
+                    bindLongClick(cl, tvStartEnd, openStartOrEnd);
                     // 当任务已变成「已检」时原版会隐藏 tvStartEnd，长按顶部状态标签仍可调出结束时间编辑
-                    bindLongClick(tvTaskState, openStartOrEnd);
+                    bindLongClick(cl, tvTaskState, openStartOrEnd);
 
                     // 长按计划时间行：打开整单时间总览 & 一键随机排时间
-                    bindLongClick(tvTime, () -> {
+                    bindLongClick(cl, tvTime, () -> {
                         Object task = safeObjectField(ctrl, "taskDTO");
                         if (task == null || tvTime == null) return;
                         PatrolDialogs.showScheduleOverviewDialog(tvTime.getContext(), cl, task);
@@ -157,6 +157,7 @@ public final class LongPressHooks {
     private static final String TAG_CARD_WRAPPER = "sdyl_area_card_wrapper";
     private static final String TAG_CARD_WARN = "sdyl_area_card_warn";
     private static final int KEY_ORIG_BG = 0x5D710001;
+    private static final int KEY_OWN_LONG_CLICK = 0x5D710002;
 
     private static void hookTaskAreaCards(final ClassLoader cl) {
         Class<?> vhCls = XposedHelpers.findClass(CLS_TASK_AREA_VH, cl);
@@ -179,9 +180,9 @@ public final class LongPressHooks {
                         PatrolDialogs.showAreaEditDialog(ctx, cl, task, area);
                     };
 
-                    bindLongClick(card, openEditor);
-                    bindLongClick(itemView, openEditor);
-                    bindLongClick(tvUpload, openEditor);
+                    bindLongClick(cl, card, openEditor);
+                    bindLongClick(cl, itemView, openEditor);
+                    bindLongClick(cl, tvUpload, openEditor);
 
                     // 增强建议 3：直接在巡检点卡片上标红时间间隔异常 / 超计划窗口 / 异常项 / 未完成项
                     applyAreaCardWarnings(cl, p.thisObject, area, card, ctx);
@@ -200,6 +201,17 @@ public final class LongPressHooks {
             Context ctx
     ) {
         if (card == null || ctx == null) return;
+        if (!ModuleConfig.isCurrentUserWhitelisted(cl)) {
+            ViewGroup parent = card.getParent() instanceof ViewGroup ? (ViewGroup) card.getParent() : null;
+            if (parent != null && TAG_CARD_WRAPPER.equals(parent.getTag())) {
+                if (parent.getTag(KEY_ORIG_BG) instanceof Drawable) {
+                    parent.setBackground((Drawable) parent.getTag(KEY_ORIG_BG));
+                }
+                View warnView = parent.findViewWithTag(TAG_CARD_WARN);
+                if (warnView != null) warnView.setVisibility(View.GONE);
+            }
+            return;
+        }
         UiKit.syncHostColors(ctx);
 
         String tableNo = PatrolBridge.str(area, "tableNo");
@@ -348,8 +360,8 @@ public final class LongPressHooks {
                     final Context ctx = itemView != null ? itemView.getContext()
                             : (customValue != null ? customValue.getContext() : null);
                     Runnable open = () -> PatrolDialogs.showWorkItemEditDialog(ctx, cl, work);
-                    bindLongClick(itemView, open);
-                    bindLongClick(customValue, open);
+                    bindLongClick(cl, itemView, open);
+                    bindLongClick(cl, customValue, open);
                 } catch (Throwable t) {
                     XLog.e("longpress", "hookTaskWorkCards failed", t);
                 }
@@ -357,10 +369,22 @@ public final class LongPressHooks {
         });
     }
 
-    private static void bindLongClick(View v, final Runnable action) {
+    private static void bindLongClick(final ClassLoader cl, View v, final Runnable action) {
         if (v == null || action == null) return;
+        if (!ModuleConfig.isCurrentUserWhitelisted(cl)) {
+            if (Boolean.TRUE.equals(v.getTag(KEY_OWN_LONG_CLICK))) {
+                v.setOnLongClickListener(null);
+                v.setLongClickable(false);
+                v.setTag(KEY_OWN_LONG_CLICK, null);
+            }
+            return;
+        }
+        v.setTag(KEY_OWN_LONG_CLICK, Boolean.TRUE);
         v.setLongClickable(true);
         v.setOnLongClickListener(view -> {
+            if (!ModuleConfig.isCurrentUserWhitelisted(cl)) {
+                return false;
+            }
             try {
                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 action.run();

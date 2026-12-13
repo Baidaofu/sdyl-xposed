@@ -37,7 +37,9 @@ public final class CmdReceiver extends BroadcastReceiver {
         try {
             switch (cmd.trim()) {
                 case "status":
-                    res = "SAFE_MODE=" + ModuleConfig.isSafeMode()
+                    res = "WHITELISTED=" + ModuleConfig.isCurrentUserWhitelisted(cl)
+                            + " WHITELIST_COUNT=" + ModuleConfig.getWhitelistCodes().size()
+                            + " SAFE_MODE=" + ModuleConfig.isSafeMode()
                             + " FORCE_OFFLINE=" + ModuleConfig.isForceOffline()
                             + " DEFAULT_IMEI=" + ModuleConfig.getDefaultImei();
                     break;

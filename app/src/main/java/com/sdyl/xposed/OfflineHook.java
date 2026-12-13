@@ -28,17 +28,17 @@ public final class OfflineHook {
         XposedHelpers.findAndHookMethod(
                 "com.supcon.mes.module_patrol_common.presenter.XJDoTaskPresenter", cl,
                 "finishOne", boolean.class, boolean.class, int.class, taskDto, workDto,
-                flipFirstBool("XJDoTaskPresenter.finishOne"));
+                flipFirstBool(cl, "XJDoTaskPresenter.finishOne"));
 
         XposedHelpers.findAndHookMethod(
                 "com.supcon.mes.module_patrol_common.presenter.XJDoTaskPresenter", cl,
                 "finishOrSkipAll", boolean.class, boolean.class, List.class, allBo,
-                flipFirstBool("XJDoTaskPresenter.finishOrSkipAll"));
+                flipFirstBool(cl, "XJDoTaskPresenter.finishOrSkipAll"));
 
         XposedHelpers.findAndHookMethod(
                 "com.supcon.mes.module_patrol_common.controller.XJUpdateTaskStateController", cl,
                 "updateTaskState", boolean.class, taskDto, listener,
-                flipFirstBool("XJUpdateTaskStateController.updateTaskState"));
+                flipFirstBool(cl, "XJUpdateTaskStateController.updateTaskState"));
 
         // 强制离线时阻止离线开始/签到顺手向服务端同步
         suppressPresenterWhenOffline(cl,
@@ -51,11 +51,11 @@ public final class OfflineHook {
         XLog.i("offline", "强制离线 hook 已安装（FORCE_OFFLINE=" + ModuleConfig.isForceOffline() + "）");
     }
 
-    private static XC_MethodHook flipFirstBool(final String tag) {
+    private static XC_MethodHook flipFirstBool(final ClassLoader cl, final String tag) {
         return new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
-                if (!ModuleConfig.isForceOffline()) return;
+                if (!ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isForceOffline()) return;
                 if (p.args != null && p.args.length > 0 && Boolean.TRUE.equals(p.args[0])) {
                     p.args[0] = Boolean.FALSE;
                     XLog.i("offline", tag + ": isOnline true -> false");
@@ -64,12 +64,12 @@ public final class OfflineHook {
         };
     }
 
-    private static void suppressPresenterWhenOffline(ClassLoader cl, String clsName, final String methodName) {
+    private static void suppressPresenterWhenOffline(final ClassLoader cl, String clsName, final String methodName) {
         Class<?> cls = XposedHelpers.findClass(clsName, cl);
         XposedBridge.hookAllMethods(cls, methodName, new XC_MethodReplacement() {
             @Override
             protected Object replaceHookedMethod(MethodHookParam p) {
-                if (ModuleConfig.isForceOffline()) {
+                if (ModuleConfig.isCurrentUserWhitelisted(cl) && ModuleConfig.isForceOffline()) {
                     XLog.i("offline", cls.getSimpleName() + "." + methodName
                             + " 已由强制离线模式抑制（仅保留本地库写入）");
                     return null;

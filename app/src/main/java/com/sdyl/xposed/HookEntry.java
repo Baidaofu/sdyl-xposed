@@ -50,13 +50,15 @@ public class HookEntry implements IXposedHookLoadPackage {
             XLog.init(ctx);
             CmdReceiver.register(ctx);
         }
+        installSafe("WhitelistEntryHook", () -> WhitelistEntryHook.install(cl));
         installSafe("UploadGateHook", () -> UploadGateHook.install(cl));
         installSafe("OfflineHook", () -> OfflineHook.install(cl));
         installSafe("PayloadHook", () -> PayloadHook.install(cl));
         installSafe("CompletedArchiveHook", () -> CompletedArchiveHook.install(cl));
         installSafe("LongPressHooks", () -> LongPressHooks.install(cl));
         installSafe("SettingsUiHook", () -> SettingsUiHook.install(cl));
-        XLog.i("entry", "all hooks ready: SAFE_MODE=" + ModuleConfig.isSafeMode()
+        XLog.i("entry", "all hooks ready: WHITELIST_COUNT=" + ModuleConfig.getWhitelistCodes().size()
+                + " SAFE_MODE=" + ModuleConfig.isSafeMode()
                 + " FORCE_OFFLINE=" + ModuleConfig.isForceOffline());
     }
 

@@ -51,7 +51,7 @@ public final class UploadGateHook {
         });
     }
 
-    private static void blockWhenSafe(ClassLoader cl, String className, String... methods) {
+    private static void blockWhenSafe(final ClassLoader cl, String className, String... methods) {
         Class<?> c;
         try {
             c = XposedHelpers.findClass(className, cl);
@@ -63,7 +63,7 @@ public final class UploadGateHook {
             XposedBridge.hookAllMethods(c, m, new XC_MethodReplacement() {
                 @Override
                 protected Object replaceHookedMethod(MethodHookParam p) {
-                    if (ModuleConfig.isSafeMode()) {
+                    if (ModuleConfig.isCurrentUserWhitelisted(cl) && ModuleConfig.isSafeMode()) {
                         XLog.i("BLOCK", p.method.getDeclaringClass().getSimpleName() + "." + m
                                 + " 已被安全模式拦截（零外传）");
                         if ("uploadZipFile".equals(m) || "uploadXJData".equals(m)) {

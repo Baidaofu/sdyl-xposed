@@ -68,6 +68,7 @@ public final class CompletedArchiveHook {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
                 try {
+                    if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
                     Object task = p.args != null && p.args.length > 0 ? p.args[0] : null;
                     if (task != null && isCompletedOrFinished(task)) {
                         String tableNo = PatrolBridge.str(task, "tableNo");
@@ -105,7 +106,7 @@ public final class CompletedArchiveHook {
             @SuppressWarnings("unchecked")
             protected void beforeHookedMethod(MethodHookParam p) {
                 try {
-                    if (!inListSync || !ModuleConfig.isShowCompleted()) return;
+                    if (!inListSync || !ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isShowCompleted()) return;
                     if (p.args == null || p.args.length == 0 || !(p.args[0] instanceof List)) return;
                     List<Object> list = (List<Object>) p.args[0];
                     Iterator<Object> it = list.iterator();
@@ -138,7 +139,7 @@ public final class CompletedArchiveHook {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 try {
-                    if (p.getResult() != null || !ModuleConfig.isShowCompleted()) return;
+                    if (p.getResult() != null || !ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isShowCompleted()) return;
                     if (p.args == null || p.args.length == 0 || !(p.args[0] instanceof String)) return;
                     String tableNo = (String) p.args[0];
                     Object archived = findArchivedTask(cl, tableNo);
@@ -156,7 +157,7 @@ public final class CompletedArchiveHook {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 try {
-                    if (!ModuleConfig.isShowCompleted()) return;
+                    if (!ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isShowCompleted()) return;
                     Object res = p.getResult();
                     if (res instanceof List && !((List<?>) res).isEmpty()) return;
                     if (p.args == null || p.args.length == 0 || !(p.args[0] instanceof String)) return;
@@ -175,7 +176,7 @@ public final class CompletedArchiveHook {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 try {
-                    if (p.getResult() != null || !ModuleConfig.isShowCompleted()) return;
+                    if (p.getResult() != null || !ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isShowCompleted()) return;
                     if (p.args == null || p.args.length < 2) return;
                     String tableNo = String.valueOf(p.args[0]);
                     String areaId = String.valueOf(p.args[1]);
@@ -203,7 +204,7 @@ public final class CompletedArchiveHook {
                 try {
                     Object ctrl = p.thisObject;
                     String listType = PatrolBridge.str(ctrl, "listType");
-                    if (!"XJ_DOING".equals(listType) || !ModuleConfig.isShowCompleted()) return;
+                    if (!"XJ_DOING".equals(listType) || !ModuleConfig.isCurrentUserWhitelisted(cl) || !ModuleConfig.isShowCompleted()) return;
                     Object tasksObj = XposedHelpers.getObjectField(ctrl, "networkTasks");
                     if (!(tasksObj instanceof List)) return;
                     List<Object> networkTasks = (List<Object>) tasksObj;
