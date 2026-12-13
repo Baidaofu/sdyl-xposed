@@ -56,7 +56,7 @@ public final class CompletedArchiveHook {
     private static final String CLS_CONSUMER = "io.reactivex.functions.Consumer";
     private static final String CLS_SP_UTILS = "com.supcon.common.view.util.SharedPreferencesUtils";
     private static final String DATE_PATTERN = "yyyy-MM-dd HH:mm:ss";
-    private static final String KEY_ORDER_ASC = "IS_TASK_LIST_ORDER_ASC";
+    private static final String KEY_ORDER_ASC = "XJ_IS_TASK_LIST_ORDER_ASC";
 
     private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "sdyl-archive-io");
@@ -453,7 +453,7 @@ public final class CompletedArchiveHook {
      */
     @SuppressWarnings("unchecked")
     private static void mergeSameRouteGroups(List<Object> routes, boolean asc) {
-        if (routes == null || routes.size() <= 1) return;
+        if (routes == null || routes.isEmpty()) return;
         Map<String, Object> byKey = new LinkedHashMap<>();
         for (Object r : routes) {
             if (r == null) continue;
@@ -481,20 +481,28 @@ public final class CompletedArchiveHook {
                             dst.add(t);
                         }
                     }
-                    Collections.sort(dst, new Comparator<Object>() {
-                        @Override
-                        public int compare(Object a, Object b) {
-                            long ta = PatrolBridge.longField(a, "startTime");
-                            long tb = PatrolBridge.longField(b, "startTime");
-                            return Long.compare(ta, tb);
-                        }
-                    });
                 }
             }
         }
         if (byKey.size() < routes.size()) {
             routes.clear();
             routes.addAll(byKey.values());
+        }
+        // 统一保证每个路线分组内按计划开始时间正序排列（00:00 → 02:00 → 04:00 → ... → 22:00）
+        Comparator<Object> byStartAsc = new Comparator<Object>() {
+            @Override
+            public int compare(Object a, Object b) {
+                long ta = PatrolBridge.longField(a, "startTime");
+                long tb = PatrolBridge.longField(b, "startTime");
+                return Long.compare(ta, tb);
+            }
+        };
+        for (Object r : routes) {
+            if (r == null) continue;
+            List<Object> taskList = (List<Object>) safeGet(r, "tasks");
+            if (taskList != null && taskList.size() > 1) {
+                Collections.sort(taskList, byStartAsc);
+            }
         }
     }
 
