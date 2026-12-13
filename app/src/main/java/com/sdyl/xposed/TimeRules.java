@@ -1,0 +1,362 @@
+package com.sdyl.xposed;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+
+/**
+ * 巡检时间规则与随机排布（完整对齐参考项目 sdyl-patrol 的 TimeRules.kt 与 ScheduleRules.kt）。
+ *
+ * 业务规则：
+ *   计划开始 < 实际开始 < 最早巡检点 < 最晚巡检点 < 实际结束 ≤ 计划结束
+ *   任意两个巡检点签到间隔 ≥ 2 分钟（120 秒）
+ *
+ * 原则：校验结果只做清晰提醒、绝不死锁阻塞本地编辑保存。
+ */
+public final class TimeRules {
+    public static final long MIN_GAP_MILLIS = 2L * 60_000L;
+    private static final long GENERATE_EDGE = 60_000L;
+    private static final long MIN_BOUNDARY_INSET = 60_000L;
+    private static final int SPAN_PERCENT_MIN = 40;
+    private static final int SPAN_PERCENT_MAX = 85;
+    private static final int ATTEMPTS = 200;
+
+    private TimeRules() {}
+
+    public static final class NamedPoint {
+        public final long time;
+        public final String name;
+
+        public NamedPoint(long time, String name) {
+            this.time = time;
+            this.name = name == null ? "巡检点" : name;
+        }
+    }
+
+    public static final class GeneratedSchedule {
+        public final long start;
+        public final List<Long> points;
+        public final long end;
+
+        public GeneratedSchedule(long start, List<Long> points, long end) {
+            this.start = start;
+            this.points = points;
+            this.end = end;
+        }
+    }
+
+    public static String formatFull(long millis) {
+        if (millis <= 0L) return "--";
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new Date(millis));
+    }
+
+    public static String formatShort(long millis) {
+        if (millis <= 0L) return "--";
+        return new SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(new Date(millis));
+    }
+
+    public static String formatClock(long millis) {
+        if (millis <= 0L) return "--";
+        return new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date(millis));
+    }
+
+    public static int daysInMonth(int year, int month1Based) {
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.YEAR, year);
+        cal.set(Calendar.MONTH, Math.max(0, Math.min(11, month1Based - 1)));
+        cal.set(Calendar.DAY_OF_MONTH, 1);
+        return cal.getActualMaximum(Calendar.DAY_OF_MONTH);
+    }
+
+    /**
+     * 校验整条时间链；传 0 的项表示本次不参与校验。
+     */
+    public static List<String> check(
+            long planStart,
+            long planEnd,
+            long start,
+            long end,
+            List<NamedPoint> points
+    ) {
+        List<String> issues = new ArrayList<>();
+
+        if (start > 0L) {
+            if (planStart > 0L && start <= planStart) {
+                issues.add("实际开始时间（" + formatShort(start) + "）应晚于计划开始（" + formatShort(planStart) + "）");
+            }
+            if (planEnd > 0L && start >= planEnd) {
+                issues.add("实际开始时间（" + formatShort(start) + "）应早于计划结束（" + formatShort(planEnd) + "）");
+            }
+            if (end > 0L && end <= start) {
+                issues.add("实际结束时间（" + formatShort(end) + "）应晚于实际开始（" + formatShort(start) + "）");
+            }
+        }
+
+        if (end > 0L) {
+            if (planStart > 0L && end <= planStart) {
+                issues.add("实际结束时间（" + formatShort(end) + "）应晚于计划开始（" + formatShort(planStart) + "）");
+            }
+            if (planEnd > 0L && end > planEnd) {
+                issues.add("实际结束时间（" + formatShort(end) + "）不能晚于计划结束（" + formatShort(planEnd) + "）");
+            }
+        }
+
+        List<NamedPoint> valid = new ArrayList<>();
+        if (points != null) {
+            for (NamedPoint p : points) {
+                if (p != null && p.time > 0L) valid.add(p);
+            }
+        }
+        Collections.sort(valid, new Comparator<NamedPoint>() {
+            @Override
+            public int compare(NamedPoint a, NamedPoint b) {
+                return Long.compare(a.time, b.time);
+            }
+        });
+
+        if (!valid.isEmpty()) {
+            NamedPoint earliest = valid.get(0);
+            NamedPoint latest = valid.get(valid.size() - 1);
+
+            if (planStart > 0L && earliest.time <= planStart) {
+                issues.add("巡检点「" + earliest.name + "」（" + formatShort(earliest.time)
+                        + "）应晚于计划开始（" + formatShort(planStart) + "）");
+            }
+            if (planEnd > 0L && latest.time >= planEnd) {
+                issues.add("巡检点「" + latest.name + "」（" + formatShort(latest.time)
+                        + "）应早于计划结束（" + formatShort(planEnd) + "）");
+            }
+            if (start > 0L && earliest.time <= start) {
+                issues.add("巡检点「" + earliest.name + "」（" + formatShort(earliest.time)
+                        + "）应晚于实际开始（" + formatShort(start) + "）");
+            }
+            if (end > 0L && latest.time >= end) {
+                issues.add("巡检点「" + latest.name + "」（" + formatShort(latest.time)
+                        + "）应早于实际结束（" + formatShort(end) + "）");
+            }
+
+            for (int i = 0; i + 1 < valid.size(); i++) {
+                NamedPoint a = valid.get(i);
+                NamedPoint b = valid.get(i + 1);
+                if (b.time - a.time < MIN_GAP_MILLIS) {
+                    issues.add("巡检点间隔不足 2 分钟：" + a.name + " " + formatClock(a.time)
+                            + " → " + b.name + " " + formatClock(b.time));
+                }
+            }
+        }
+
+        return issues;
+    }
+
+    public static final class AreaSnapshot {
+        public final String id;
+        public final String name;
+        public final boolean signed;
+        public final long cardTime;
+        public final int finishNum;
+        public final int totalNum;
+        public final int abnormalNum;
+
+        public AreaSnapshot(String id, String name, boolean signed, long cardTime,
+                            int finishNum, int totalNum, int abnormalNum) {
+            this.id = id == null ? "" : id;
+            this.name = name == null ? "巡检点" : name;
+            this.signed = signed;
+            this.cardTime = cardTime;
+            this.finishNum = finishNum;
+            this.totalNum = totalNum;
+            this.abnormalNum = abnormalNum;
+        }
+    }
+
+    /**
+     * 计算任务窗口中某张巡检点卡片需要标红提示的问题列表（对齐 sdyl-patrol 的 AreaCard warnings）。
+     */
+    public static List<String> evaluateAreaWarnings(
+            AreaSnapshot target,
+            List<AreaSnapshot> allAreas,
+            long planStart,
+            long planEnd,
+            long actualStart,
+            long actualEnd
+    ) {
+        List<String> warnings = new ArrayList<>();
+        if (target == null) return warnings;
+
+        if (target.signed && target.cardTime > 0L) {
+            if (planStart > 0L && target.cardTime <= planStart) {
+                warnings.add("签到时间早于计划开始（" + formatClock(planStart) + "）");
+            }
+            if (planEnd > 0L && target.cardTime >= planEnd) {
+                warnings.add("签到时间晚于计划结束（" + formatClock(planEnd) + "）");
+            }
+            if (actualStart > 0L && target.cardTime <= actualStart) {
+                warnings.add("签到时间早于实际开始（" + formatClock(actualStart) + "）");
+            }
+            if (actualEnd > 0L && target.cardTime >= actualEnd) {
+                warnings.add("签到时间晚于实际结束（" + formatClock(actualEnd) + "）");
+            }
+
+            // 检查相邻已签到巡检点间隔 < 2 分钟（两端均标红）
+            if (allAreas != null && allAreas.size() >= 2) {
+                List<AreaSnapshot> signedList = new ArrayList<>();
+                for (AreaSnapshot a : allAreas) {
+                    if (a != null && a.signed && a.cardTime > 0L) signedList.add(a);
+                }
+                Collections.sort(signedList, new Comparator<AreaSnapshot>() {
+                    @Override
+                    public int compare(AreaSnapshot a, AreaSnapshot b) {
+                        return Long.compare(a.cardTime, b.cardTime);
+                    }
+                });
+                boolean tooClose = false;
+                for (int i = 0; i + 1 < signedList.size(); i++) {
+                    AreaSnapshot a = signedList.get(i);
+                    AreaSnapshot b = signedList.get(i + 1);
+                    if (b.cardTime - a.cardTime < MIN_GAP_MILLIS) {
+                        if (target.id.equals(a.id) || target.id.equals(b.id)) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                }
+                if (tooClose) {
+                    warnings.add("与相邻巡检点间隔不足 2 分钟");
+                }
+            }
+        }
+
+        if (target.abnormalNum > 0) {
+            warnings.add("存在 " + target.abnormalNum + " 项异常巡检项");
+        }
+        if (target.signed && target.totalNum > 0 && target.finishNum < target.totalNum) {
+            warnings.add("巡检项未全部完成（" + target.finishNum + "/" + target.totalNum + "）");
+        }
+        return warnings;
+    }
+
+    /**
+     * 结束时间默认推荐值：落在计划窗口内，避免默认当下时间直接越界。
+     */
+    public static long suggestEndTime(long existingEnd, long planStart, long planEnd, long now) {
+        if (existingEnd > 0L) return existingEnd;
+        if (planEnd > 0L && now >= planEnd) return planEnd - 60_000L;
+        if (planStart > 0L && now <= planStart) return planStart + 60_000L;
+        return now;
+    }
+
+    /**
+     * 开始时间默认推荐值：若无已有值则落在计划窗口内合理位置。
+     */
+    public static long suggestStartTime(long existingStart, long planStart, long planEnd, long now) {
+        if (existingStart > 0L) return existingStart;
+        if (planStart > 0L && planEnd > planStart) {
+            if (now > planStart && now < planEnd) return now;
+            long inset = Math.min(5L * 60_000L, (planEnd - planStart) / 6);
+            return planStart + Math.max(60_000L, inset);
+        }
+        return now;
+    }
+
+    /**
+     * 巡检点签到时间默认推荐值：若无已有值则落在计划窗口内（优先在已有最晚巡检点之后 3~5 分钟）。
+     */
+    public static long suggestPointTime(
+            long existingCardTime,
+            long planStart,
+            long planEnd,
+            long actualStart,
+            long latestOtherPoint,
+            long now
+    ) {
+        if (existingCardTime > 0L) return existingCardTime;
+        if (latestOtherPoint > 0L) {
+            long candidate = latestOtherPoint + 3L * 60_000L;
+            if (planEnd <= 0L || candidate < planEnd - 60_000L) return candidate;
+        }
+        if (actualStart > 0L) {
+            long candidate = actualStart + 2L * 60_000L;
+            if (planEnd <= 0L || candidate < planEnd - 60_000L) return candidate;
+        }
+        if (planStart > 0L && planEnd > planStart) {
+            if (now > planStart && now < planEnd) return now;
+            return planStart + (planEnd - planStart) / 3;
+        }
+        return now;
+    }
+
+    /**
+     * 一键生成合理随机时间（不贴计划边界，跨度 40%~85%，巡检点之间 ≥ 2 分钟）。
+     */
+    public static GeneratedSchedule generateSchedule(long planStart, long planEnd, int count) {
+        if (planStart <= 0L || planEnd <= planStart || count < 0) return null;
+        long window = planEnd - planStart;
+        long inset = Math.max(MIN_BOUNDARY_INSET, window / 10);
+        Random random = new Random();
+
+        if (count == 0) {
+            long start = planStart + inset;
+            long end = Math.min(planEnd - inset, planStart + window * SPAN_PERCENT_MAX / 100);
+            if (end <= start) return null;
+            return new GeneratedSchedule(start, Collections.<Long>emptyList(), end);
+        }
+
+        long need = GENERATE_EDGE * 2 + MIN_GAP_MILLIS * (count - 1);
+        long minWindow = MIN_BOUNDARY_INSET * 2 + need;
+        if (window < minWindow) return null;
+
+        long usableStart = planStart + inset;
+        long usableEnd = planEnd - inset;
+        if (usableEnd <= usableStart) return null;
+
+        long minSpan = Math.max(need, window * SPAN_PERCENT_MIN / 100);
+        long maxSpan = Math.min(usableEnd - usableStart, window * SPAN_PERCENT_MAX / 100);
+        if (maxSpan < minSpan) {
+            minSpan = need;
+            maxSpan = usableEnd - usableStart;
+            if (maxSpan < minSpan) return null;
+        }
+
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
+            long span = randomBetween(random, minSpan, maxSpan);
+            long latestStart = usableEnd - span;
+            if (latestStart < usableStart) continue;
+            long start = randomBetween(random, usableStart, latestStart);
+            long end = start + span;
+            List<Long> pts = placePoints(start, end, count, random);
+            if (pts != null) {
+                return new GeneratedSchedule(start, pts, end);
+            }
+        }
+        return null;
+    }
+
+    private static List<Long> placePoints(long start, long end, int count, Random random) {
+        long earliest = start + GENERATE_EDGE;
+        long latest = end - GENERATE_EDGE;
+        List<Long> out = new ArrayList<>(count);
+        long cursor = earliest;
+        for (int i = 0; i < count; i++) {
+            int remaining = count - 1 - i;
+            long cap = latest - MIN_GAP_MILLIS * remaining;
+            if (cap < cursor) return null;
+            long t = randomBetween(random, cursor, cap);
+            out.add(t);
+            cursor = t + MIN_GAP_MILLIS;
+        }
+        return out;
+    }
+
+    private static long randomBetween(Random r, long lo, long hi) {
+        if (hi <= lo) return lo;
+        long bound = hi - lo + 1L;
+        long bits = Math.abs(r.nextLong());
+        return lo + (bits % bound);
+    }
+}

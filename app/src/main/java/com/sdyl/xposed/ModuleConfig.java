@@ -1,0 +1,147 @@
+package com.sdyl.xposed;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/**
+ * 模块持久化配置（保存在目标 App 私有 SharedPreferences 中，重启不丢失）。
+ *
+ * 默认策略（安全红线）：
+ * - safeMode = true：拦截所有会修改服务端数据的请求，绝不误传
+ * - forceOffline = true：巡检录入、任务开始/结束与签到强制走本地离线库
+ */
+public final class ModuleConfig {
+    private static final String PREF_NAME = "sdyl_xposed_v2_prefs";
+    private static final String KEY_SAFE_MODE = "safe_mode";
+    private static final String KEY_FORCE_OFFLINE = "force_offline";
+    private static final String KEY_SHOW_COMPLETED = "show_completed";
+    private static final String KEY_DEFAULT_IMEI = "default_imei";
+    private static final String PREFIX_AREA_IMEI = "area_imei|";
+    private static final String PREFIX_WORK_IMEI = "work_imei|";
+
+    public static final String CMD_ACTION = "com.sdyl.xposed.CMD";
+
+    private static volatile Context appContext;
+    private static volatile boolean safeMode = true;
+    private static volatile boolean forceOffline = true;
+    private static volatile boolean showCompleted = true;
+    private static volatile String defaultImei = "";
+
+    private ModuleConfig() {}
+
+    public static void init(Context ctx) {
+        if (ctx == null) return;
+        appContext = ctx.getApplicationContext();
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            safeMode = sp.getBoolean(KEY_SAFE_MODE, true);
+            forceOffline = sp.getBoolean(KEY_FORCE_OFFLINE, true);
+            showCompleted = sp.getBoolean(KEY_SHOW_COMPLETED, true);
+            defaultImei = sp.getString(KEY_DEFAULT_IMEI, "");
+        }
+    }
+
+    private static SharedPreferences prefs() {
+        Context c = appContext;
+        return c == null ? null : c.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static Context appContext() {
+        return appContext;
+    }
+
+    public static boolean isSafeMode() {
+        return safeMode;
+    }
+
+    public static void setSafeMode(boolean enabled) {
+        safeMode = enabled;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_SAFE_MODE, enabled).apply();
+        XLog.i("cfg", "SAFE_MODE -> " + enabled);
+    }
+
+    public static boolean isForceOffline() {
+        return forceOffline;
+    }
+
+    public static void setForceOffline(boolean enabled) {
+        forceOffline = enabled;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_FORCE_OFFLINE, enabled).apply();
+        XLog.i("cfg", "FORCE_OFFLINE -> " + enabled);
+    }
+
+    public static boolean isShowCompleted() {
+        return showCompleted;
+    }
+
+    public static void setShowCompleted(boolean enabled) {
+        showCompleted = enabled;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_SHOW_COMPLETED, enabled).apply();
+        XLog.i("cfg", "SHOW_COMPLETED -> " + enabled);
+    }
+
+    public static String getDefaultImei() {
+        return defaultImei == null ? "" : defaultImei;
+    }
+
+    public static void setDefaultImei(String imei) {
+        String clean = imei == null ? "" : imei.trim();
+        defaultImei = clean;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putString(KEY_DEFAULT_IMEI, clean).apply();
+    }
+
+    public static String getAreaImei(String tableNo, String areaId) {
+        if (tableNo == null || areaId == null) return "";
+        SharedPreferences sp = prefs();
+        if (sp == null) return "";
+        return sp.getString(PREFIX_AREA_IMEI + tableNo + "|" + areaId, "");
+    }
+
+    public static void setAreaImei(String tableNo, String areaId, String imei) {
+        if (tableNo == null || areaId == null) return;
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        String key = PREFIX_AREA_IMEI + tableNo + "|" + areaId;
+        String clean = imei == null ? "" : imei.trim();
+        if (clean.isEmpty()) {
+            sp.edit().remove(key).apply();
+        } else {
+            sp.edit().putString(key, clean).apply();
+        }
+    }
+
+    public static String getWorkImei(String tableNo, String workId) {
+        if (tableNo == null || workId == null) return "";
+        SharedPreferences sp = prefs();
+        if (sp == null) return "";
+        return sp.getString(PREFIX_WORK_IMEI + tableNo + "|" + workId, "");
+    }
+
+    public static void setWorkImei(String tableNo, String workId, String imei) {
+        if (tableNo == null || workId == null) return;
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        String key = PREFIX_WORK_IMEI + tableNo + "|" + workId;
+        String clean = imei == null ? "" : imei.trim();
+        if (clean.isEmpty()) {
+            sp.edit().remove(key).apply();
+        } else {
+            sp.edit().putString(key, clean).apply();
+        }
+    }
+
+    /**
+     * 按优先级解析最终上传 IMEI：巡检项单独设置 > 巡检点设置 > 全局默认设置 > 空串（走原版逻辑）。
+     */
+    public static String resolveImei(String tableNo, String areaId, String workId) {
+        String w = getWorkImei(tableNo, workId);
+        if (!w.isEmpty()) return w;
+        String a = getAreaImei(tableNo, areaId);
+        if (!a.isEmpty()) return a;
+        return getDefaultImei();
+    }
+}

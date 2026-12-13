@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android / IDE
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.hprof
+
+# Keystore
+*.jks
+*.keystore
+
+# Screenshots / local logs
+shots/
+*.log
