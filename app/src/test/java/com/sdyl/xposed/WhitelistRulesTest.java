@@ -2,6 +2,8 @@ package com.sdyl.xposed;
 
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -40,5 +42,27 @@ public class WhitelistRulesTest {
         assertTrue(WhitelistRules.isAllowed("10005908", "", "10005908"));
         assertTrue(WhitelistRules.isAllowed("10005908", null, "10005908"));
         assertFalse(WhitelistRules.isAllowed("10005908", "10009999", "10005908"));
+    }
+
+    @Test
+    public void mergeAppendsWithoutOverwritingAndDeduplicates() {
+        Set<String> s1 = WhitelistRules.merge(null, "10001746");
+        Set<String> s2 = WhitelistRules.merge(s1, "10005908");
+        Set<String> s3 = WhitelistRules.merge(s2, "10001746, 10005909");
+        Set<String> s4 = WhitelistRules.merge(s3, "   "); // empty input keeps existing
+
+        List<String> list = WhitelistRules.toList(s4);
+        assertEquals(Arrays.asList("10001746", "10005908", "10005909"), list);
+        assertEquals("10001746,10005908,10005909", WhitelistRules.serialize(s4));
+    }
+
+    @Test
+    public void removeDeletesOnlyTargetCode() {
+        Set<String> s1 = WhitelistRules.parse("10001746,10005908,10005909");
+        Set<String> s2 = WhitelistRules.remove(s1, "10005908");
+        assertEquals(Arrays.asList("10001746", "10005909"), WhitelistRules.toList(s2));
+        assertTrue(WhitelistRules.isAllowed(s2, "10001746", null));
+        assertFalse(WhitelistRules.isAllowed(s2, "10005908", null));
+        assertTrue(WhitelistRules.isAllowed(s2, "10005909", null));
     }
 }

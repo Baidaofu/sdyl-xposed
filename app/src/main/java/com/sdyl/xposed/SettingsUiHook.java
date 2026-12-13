@@ -25,6 +25,7 @@ import de.robv.android.xposed.XposedHelpers;
 public final class SettingsUiHook {
     private static final String CLS_SETTING_ACT = "com.supcon.mes.module_patrol_common.ui.XJSettingActivity";
     private static final String TAG_PANEL = "sdyl_xposed_settings_section";
+    private static final String TAG_WL_VALUE = "sdyl_xposed_wl_value";
 
     private SettingsUiHook() {}
 
@@ -59,7 +60,13 @@ public final class SettingsUiHook {
             }
             return;
         }
-        if (existing != null) return;
+        if (existing != null) {
+            View wlTv = existing.findViewWithTag(TAG_WL_VALUE);
+            if (wlTv instanceof TextView) {
+                ((TextView) wlTv).setText(ModuleConfig.getWhitelistCodes().size() + " 人 ›");
+            }
+            return;
+        }
         injectSection(act, cl, container);
     }
 
@@ -161,6 +168,23 @@ public final class SettingsUiHook {
                     });
         });
         section.addView(archiveRow);
+        section.addView(UiKit.divider(act, 16));
+
+        // 7. 功能白名单查看与管理
+        final TextView[] wlValHolder = new TextView[1];
+        View wlRow = nativeDetailRow(
+                act,
+                "功能白名单",
+                ModuleConfig.getWhitelistCodes().size() + " 人 ›",
+                wlValHolder);
+        if (wlValHolder[0] != null) wlValHolder[0].setTag(TAG_WL_VALUE);
+        wlRow.setOnClickListener(v -> WhitelistEntryHook.showWhitelistViewerDialog(act, cl, () -> {
+            if (wlValHolder[0] != null) {
+                wlValHolder[0].setText(ModuleConfig.getWhitelistCodes().size() + " 人 ›");
+            }
+            syncSection(act, cl);
+        }));
+        section.addView(wlRow);
 
         // 底部浅灰分组间隔，自然衔接到「超高频设置」
         View gap = new View(act);

@@ -159,6 +159,22 @@ public final class StaffDirectory {
         return new ArrayList<>(result.values());
     }
 
+    /** 按工号反查人员信息（优先当前账号，再查本地离线通讯录，未命中返回 null） */
+    public static StaffInfo findByCode(ClassLoader cl, String staffCode) {
+        String target = WhitelistRules.normalize(staffCode);
+        if (target.isEmpty()) return null;
+        StaffInfo self = currentAccount(cl);
+        if (target.equals(WhitelistRules.normalize(self.code))) {
+            return self;
+        }
+        for (StaffInfo s : allContacts(cl)) {
+            if (target.equals(WhitelistRules.normalize(s.code))) {
+                return s;
+            }
+        }
+        return null;
+    }
+
     /** 按姓名 / 工号 / ID 检索本地通讯录（精确优先，其次包含匹配） */
     public static List<StaffInfo> search(ClassLoader cl, String keyword, int limit) {
         List<StaffInfo> all = allContacts(cl);

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 import de.robv.android.xposed.XposedHelpers;
@@ -152,12 +153,45 @@ public final class ModuleConfig {
         return whitelistSet == null ? Collections.emptySet() : whitelistSet;
     }
 
-    public static void setWhitelistRaw(String raw) {
-        String clean = raw == null ? "" : raw.trim();
-        whitelistRaw = clean;
-        whitelistSet = WhitelistRules.parse(clean);
+    public static List<String> getWhitelistList() {
+        return WhitelistRules.toList(whitelistSet);
+    }
+
+    public static synchronized void setWhitelistRaw(String raw) {
+        Set<String> next = WhitelistRules.parse(raw);
+        persistWhitelist(next);
+    }
+
+    /** 追加添加一个或多个工号到白名单（去重保序，留空输入不改动现有名单）。 */
+    public static synchronized int addWhitelistEntries(String rawInput) {
+        Set<String> incoming = WhitelistRules.parse(rawInput);
+        if (incoming.isEmpty()) return 0;
+        int before = whitelistSet == null ? 0 : whitelistSet.size();
+        Set<String> merged = WhitelistRules.merge(whitelistSet, rawInput);
+        persistWhitelist(merged);
+        return Math.max(0, merged.size() - before);
+    }
+
+    /** 从白名单中移除单个工号。 */
+    public static synchronized boolean removeWhitelistCode(String code) {
+        if (whitelistSet == null || whitelistSet.isEmpty()) return false;
+        int before = whitelistSet.size();
+        Set<String> next = WhitelistRules.remove(whitelistSet, code);
+        if (next.size() == before) return false;
+        persistWhitelist(next);
+        return true;
+    }
+
+    /** 清空全部白名单。 */
+    public static synchronized void clearWhitelist() {
+        persistWhitelist(Collections.<String>emptySet());
+    }
+
+    private static void persistWhitelist(Set<String> next) {
+        whitelistSet = next == null ? Collections.<String>emptySet() : next;
+        whitelistRaw = WhitelistRules.serialize(whitelistSet);
         SharedPreferences sp = prefs();
-        if (sp != null) sp.edit().putString(KEY_WHITELIST_RAW, clean).apply();
+        if (sp != null) sp.edit().putString(KEY_WHITELIST_RAW, whitelistRaw).apply();
         XLog.i("cfg", "WHITELIST updated, count=" + whitelistSet.size());
     }
 
