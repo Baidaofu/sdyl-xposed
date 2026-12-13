@@ -5,7 +5,13 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.BitmapDrawable;
@@ -17,6 +23,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.NinePatchDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.SurfaceView;
@@ -31,6 +38,7 @@ import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.PopupWindow;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -66,6 +74,32 @@ public final class NightModeHook {
     private static final int KEY_LAST_PASS_AT = 0x5D710033;
     private static final int KEY_DARKENED_TEXT = 0x5D710034;
     private static final int KEY_DARKENED_BG_HASH = 0x5D710035;
+    private static final int KEY_PENDING_PASS = 0x5D710036;
+    private static final int KEY_SIGNATURE_FILTERED = 0x5D710037;
+
+    /**
+     * 签名画布/预览线性反色矩阵：
+     * - 白底 #FFFFFF (255,255,255) -> 深炭黑 #1B1F24 (27,31,36)
+     * - 黑墨 #000000 (0,0,0)       -> 柔和亮白 #E6ECF2 (230,236,242)
+     * 仅作用于屏幕绘制与预览，底层 Bitmap 与导出 PNG 保持原始白底黑字不变。
+     */
+    private static final ColorMatrixColorFilter NIGHT_SIGNATURE_COLOR_FILTER = new ColorMatrixColorFilter(
+            new ColorMatrix(new float[]{
+                    -203f / 255f, 0f, 0f, 0f, 230f,
+                    0f, -205f / 255f, 0f, 0f, 236f,
+                    0f, 0f, -206f / 255f, 0f, 242f,
+                    0f, 0f, 0f, 1f, 0f
+            }));
+
+    private static final Paint NIGHT_SIGNATURE_BITMAP_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private static final Paint NIGHT_SIGNATURE_LIVE_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final ThreadLocal<Boolean> BYPASS_SIGNATURE_NIGHT_DRAW = new ThreadLocal<>();
+
+    static {
+        NIGHT_SIGNATURE_BITMAP_PAINT.setColorFilter(NIGHT_SIGNATURE_COLOR_FILTER);
+        NIGHT_SIGNATURE_LIVE_PAINT.setStyle(Paint.Style.STROKE);
+        NIGHT_SIGNATURE_LIVE_PAINT.setColor(COLOR_TEXT_PRIMARY);
+    }
 
     private static volatile ClassLoader hostClassLoader;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -77,8 +111,11 @@ public final class NightModeHook {
     public static void install(final ClassLoader cl) {
         hostClassLoader = cl;
         hookActivities();
+        hookFragments(cl);
         hookDialogs();
+        hookPopups();
         hookRecyclerBind(cl);
+        hookSignatureWidget(cl);
         XLog.i("night", "全局夜间模式 hook 已安装（mode=" + ModuleConfig.nightModeLabel() + "）");
     }
 
@@ -115,6 +152,67 @@ public final class NightModeHook {
     }
 
     private static void hookActivities() {
+        // 1) onCreate 前/后立刻设定暗色窗口底，消除页面打开首帧白屏
+        XposedBridge.hookAllMethods(Activity.class, "onCreate", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Activity)) return;
+                    Activity act = (Activity) p.thisObject;
+                    if (isExcludedActivity(act)) return;
+                    if (isNightActive(act)) {
+                        Window w = act.getWindow();
+                        if (w != null) applyWindowChrome(w);
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Activity)) return;
+                    Activity act = (Activity) p.thisObject;
+                    if (isExcludedActivity(act)) return;
+                    LIVE_ACTIVITIES.put(act, Boolean.TRUE);
+                    syncActivityNightState(act);
+                } catch (Throwable t) {
+                    XLog.e("night", "Activity.onCreate hook failed", t);
+                }
+            }
+        });
+
+        // 2) setContentView 后同步暗化刚 inflate 的视图树，避免首帧白闪
+        XposedBridge.hookAllMethods(Activity.class, "setContentView", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Activity)) return;
+                    Activity act = (Activity) p.thisObject;
+                    if (isExcludedActivity(act)) return;
+                    if (!isNightActive(act)) return;
+                    Window w = act.getWindow();
+                    if (w == null) return;
+                    applyWindowChrome(w);
+                    View decor = w.getDecorView();
+                    if (decor != null) darkenTree(decor);
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        XposedBridge.hookAllMethods(Activity.class, "onStart", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Activity)) return;
+                    Activity act = (Activity) p.thisObject;
+                    if (isExcludedActivity(act)) return;
+                    if (isNightActive(act)) {
+                        syncActivityNightState(act);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+
         XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
@@ -129,6 +227,62 @@ public final class NightModeHook {
                 }
             }
         });
+    }
+
+    /**
+     * 同步拦截 Fragment 视图创建与切换（例如 MainActivity 切换到「我的」MineFragment），
+     * 在首帧绘制之前完成暗化，彻底根治切换 Tab 偶尔闪白屏的问题。
+     */
+    private static void hookFragments(ClassLoader cl) {
+        try {
+            Class<?> fragCls = XposedHelpers.findClass("androidx.fragment.app.Fragment", cl);
+            XposedBridge.hookAllMethods(fragCls, "onViewCreated", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args != null && p.args.length > 0 && p.args[0] instanceof View) {
+                            View v = (View) p.args[0];
+                            if (isNightActive(v.getContext())) {
+                                darkenTree(v);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XposedBridge.hookAllMethods(fragCls, "onHiddenChanged", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        boolean hidden = p.args != null && p.args.length > 0
+                                && Boolean.TRUE.equals(p.args[0]);
+                        if (hidden) return;
+                        Object viewObj = XposedHelpers.callMethod(p.thisObject, "getView");
+                        if (viewObj instanceof View) {
+                            View v = (View) viewObj;
+                            if (isNightActive(v.getContext())) {
+                                darkenTree(v);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XposedBridge.hookAllMethods(fragCls, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        Object viewObj = XposedHelpers.callMethod(p.thisObject, "getView");
+                        if (viewObj instanceof View) {
+                            View v = (View) viewObj;
+                            if (isNightActive(v.getContext())) {
+                                darkenTree(v);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            XLog.e("night", "hook androidx Fragment failed", t);
+        }
     }
 
     private static void syncActivityNightState(final Activity act) {
@@ -172,14 +326,29 @@ public final class NightModeHook {
             decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                 @Override
                 public void onGlobalLayout() {
-                    Activity a = ref.get();
+                    final Activity a = ref.get();
                     if (a == null || a.isFinishing()) return;
                     if (!isNightActive(a)) return;
                     long now = System.currentTimeMillis();
                     Object last = decor.getTag(KEY_LAST_PASS_AT);
-                    if (last instanceof Long && now - (Long) last < 180L) return;
-                    decor.setTag(KEY_LAST_PASS_AT, now);
-                    darkenTree(decor);
+                    long elapsed = (last instanceof Long) ? (now - (Long) last) : 9999L;
+                    if (elapsed >= 120L) {
+                        decor.setTag(KEY_LAST_PASS_AT, now);
+                        decor.setTag(KEY_PENDING_PASS, Boolean.FALSE);
+                        darkenTree(decor);
+                    } else if (!Boolean.TRUE.equals(decor.getTag(KEY_PENDING_PASS))) {
+                        // 节流窗口内不直接丢弃，安排尾随补扫确保动态视图绝不漏暗化
+                        decor.setTag(KEY_PENDING_PASS, Boolean.TRUE);
+                        long delay = Math.max(16L, 120L - elapsed);
+                        MAIN.postDelayed(() -> {
+                            decor.setTag(KEY_PENDING_PASS, Boolean.FALSE);
+                            Activity cur = ref.get();
+                            if (cur != null && !cur.isFinishing() && isNightActive(cur)) {
+                                decor.setTag(KEY_LAST_PASS_AT, System.currentTimeMillis());
+                                darkenTree(decor);
+                            }
+                        }, delay);
+                    }
                 }
             });
         }
@@ -187,6 +356,20 @@ public final class NightModeHook {
 
     private static void hookDialogs() {
         XposedBridge.hookAllMethods(Dialog.class, "show", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Dialog)) return;
+                    Dialog d = (Dialog) p.thisObject;
+                    if (!isNightActive(d.getContext())) return;
+                    Window w = d.getWindow();
+                    if (w == null) return;
+                    View decor = w.getDecorView();
+                    if (decor == null || Boolean.TRUE.equals(decor.getTag(KEY_SKIP_NIGHT))) return;
+                    darkenTree(decor);
+                } catch (Throwable ignored) {}
+            }
+
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 try {
@@ -211,10 +394,61 @@ public final class NightModeHook {
         });
     }
 
+    private static void hookPopups() {
+        XC_MethodHook popupHook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                darkenPopup(p.thisObject);
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                darkenPopup(p.thisObject);
+            }
+        };
+        try {
+            XposedBridge.hookAllMethods(PopupWindow.class, "showAsDropDown", popupHook);
+            XposedBridge.hookAllMethods(PopupWindow.class, "showAtLocation", popupHook);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void darkenPopup(Object obj) {
+        try {
+            if (!(obj instanceof PopupWindow)) return;
+            PopupWindow pw = (PopupWindow) obj;
+            View content = pw.getContentView();
+            if (content == null || !isNightActive(content.getContext())) return;
+            darkenTree(content);
+            Drawable bg = pw.getBackground();
+            if (bg != null) {
+                Drawable updated = darkenDrawable(content, bg);
+                if (updated != null && updated != bg) {
+                    pw.setBackgroundDrawable(updated);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void hookRecyclerBind(ClassLoader cl) {
         try {
             Class<?> adapterCls = XposedHelpers.findClass(
                     "androidx.recyclerview.widget.RecyclerView$Adapter", cl);
+            XposedBridge.hookAllMethods(adapterCls, "createViewHolder", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        Object vh = p.getResult();
+                        if (vh == null) return;
+                        Object iv = XposedHelpers.getObjectField(vh, "itemView");
+                        if (iv instanceof View) {
+                            View v = (View) iv;
+                            if (isNightActive(v.getContext())) {
+                                darkenTree(v);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
             XposedBridge.hookAllMethods(adapterCls, "bindViewHolder", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
@@ -232,7 +466,70 @@ public final class NightModeHook {
                 }
             });
         } catch (Throwable t) {
-            XLog.e("night", "hook RecyclerView.Adapter.bindViewHolder failed", t);
+            XLog.e("night", "hook RecyclerView.Adapter failed", t);
+        }
+    }
+
+    /**
+     * 安全适配签字画板 SignatureWidget（同时覆盖「我的-设置-签名设置」和「巡检任务结束签字」）：
+     * - 底层 mBitmap / mBgColor(白) / mPaintColor(黑) 完全不改动，save() 导出的 PNG 100% 保持原版白底黑字；
+     * - 仅在 onDraw() 屏幕渲染阶段将白底黑字线性映射为深炭黑底(#1B1F24) + 柔和亮白字(#E6ECF2)；
+     * - getBitMap() 期间自动临时关闭夜间绘制，确保即使调用方取 DrawingCache 也是白底黑字。
+     */
+    private static void hookSignatureWidget(ClassLoader cl) {
+        try {
+            Class<?> sigCls = XposedHelpers.findClass(
+                    "com.supcon.mes.middleware.ui.view.SignatureWidget", cl);
+            XposedHelpers.findAndHookMethod(sigCls, "getBitMap", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    BYPASS_SIGNATURE_NIGHT_DRAW.set(Boolean.TRUE);
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    BYPASS_SIGNATURE_NIGHT_DRAW.set(Boolean.FALSE);
+                }
+            });
+            XposedHelpers.findAndHookMethod(sigCls, "onDraw", Canvas.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    try {
+                        if (Boolean.TRUE.equals(BYPASS_SIGNATURE_NIGHT_DRAW.get())) return;
+                        View v = (View) p.thisObject;
+                        if (!isNightActive(v.getContext())) return;
+                        Canvas canvas = (Canvas) p.args[0];
+                        if (canvas == null) return;
+
+                        canvas.drawColor(COLOR_BG_SURFACE);
+                        Object bmpObj = XposedHelpers.getObjectField(v, "mBitmap");
+                        if (bmpObj instanceof Bitmap) {
+                            Bitmap bmp = (Bitmap) bmpObj;
+                            if (!bmp.isRecycled()) {
+                                canvas.drawBitmap(bmp, 0f, 0f, NIGHT_SIGNATURE_BITMAP_PAINT);
+                            }
+                        }
+                        Object pathObj = XposedHelpers.getObjectField(v, "mPath");
+                        if (pathObj instanceof Path) {
+                            Object origPaintObj = XposedHelpers.getObjectField(v, "mPaint");
+                            if (origPaintObj instanceof Paint) {
+                                Paint orig = (Paint) origPaintObj;
+                                NIGHT_SIGNATURE_LIVE_PAINT.setStrokeWidth(orig.getStrokeWidth());
+                                NIGHT_SIGNATURE_LIVE_PAINT.setStrokeCap(orig.getStrokeCap());
+                                NIGHT_SIGNATURE_LIVE_PAINT.setStrokeJoin(orig.getStrokeJoin());
+                            } else {
+                                NIGHT_SIGNATURE_LIVE_PAINT.setStrokeWidth(20f);
+                            }
+                            canvas.drawPath((Path) pathObj, NIGHT_SIGNATURE_LIVE_PAINT);
+                        }
+                        p.setResult(null);
+                    } catch (Throwable t) {
+                        XLog.e("night", "SignatureWidget.onDraw hook failed", t);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XLog.e("night", "hook SignatureWidget failed", t);
         }
     }
 
@@ -261,7 +558,6 @@ public final class NightModeHook {
         return name.contains("Camera")
                 || name.contains("Picture")
                 || name.contains("ImageView")
-                || name.contains("Signature")
                 || name.contains("Face")
                 || name.contains("Scan")
                 || name.contains("Capture");
@@ -288,6 +584,11 @@ public final class NightModeHook {
             applyWebViewNight((WebView) v);
         }
 
+        // 0) 签名预览 ImageView 与签名页小图标定向护眼适配（不影响原图文件与普通照片）
+        if (v instanceof ImageView) {
+            adaptSignatureImageView((ImageView) v);
+        }
+
         // 1) 背景暗化（跳过 ImageView 避免误伤图标/照片；保留有色小状态胶囊）
         if (!(v instanceof ImageView)) {
             Drawable bg = v.getBackground();
@@ -309,7 +610,51 @@ public final class NightModeHook {
         // 2) 文本颜色暗化
         if (v instanceof TextView) {
             darkenTextView((TextView) v);
+            adaptSignatureActionTextView((TextView) v);
         }
+    }
+
+    private static String viewIdName(View v) {
+        int id = v.getId();
+        if (id == View.NO_ID || id <= 0) return "";
+        try {
+            return v.getResources().getResourceEntryName(id);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void adaptSignatureImageView(ImageView iv) {
+        if (Boolean.TRUE.equals(iv.getTag(KEY_SIGNATURE_FILTERED))) return;
+        String idName = viewIdName(iv);
+        if ("signature_image".equals(idName) || "iv_sign".equals(idName) || "im_sign".equals(idName)) {
+            iv.setColorFilter(NIGHT_SIGNATURE_COLOR_FILTER);
+            iv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
+        } else if ("back_bt".equals(idName)) {
+            iv.setColorFilter(new PorterDuffColorFilter(COLOR_TEXT_PRIMARY, PorterDuff.Mode.SRC_IN));
+            iv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
+        }
+    }
+
+    private static void adaptSignatureActionTextView(TextView tv) {
+        if (Boolean.TRUE.equals(tv.getTag(KEY_SIGNATURE_FILTERED))) return;
+        String idName = viewIdName(tv);
+        if (!"tv_clear".equals(idName) && !"tv_last_path".equals(idName)) return;
+        Drawable[] drawables = tv.getCompoundDrawablesRelative();
+        boolean changed = false;
+        for (int i = 0; i < drawables.length; i++) {
+            if (drawables[i] != null) {
+                Drawable m = drawables[i].mutate();
+                m.setColorFilter(new PorterDuffColorFilter(COLOR_TEXT_PRIMARY, PorterDuff.Mode.SRC_IN));
+                drawables[i] = m;
+                changed = true;
+            }
+        }
+        if (changed) {
+            tv.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    drawables[0], drawables[1], drawables[2], drawables[3]);
+        }
+        tv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
     }
 
     @SuppressWarnings("deprecation")
@@ -500,7 +845,9 @@ public final class NightModeHook {
             return;
         }
 
-        if (sat < 0.18f) {
+        int chroma = Math.max(Color.red(cur), Math.max(Color.green(cur), Color.blue(cur)))
+                - Math.min(Color.red(cur), Math.min(Color.green(cur), Color.blue(cur)));
+        if (sat < 0.18f || (lum < 75f && chroma < 42)) {
             if (lum < 85f) {
                 tv.setTextColor(COLOR_TEXT_PRIMARY);
             } else if (lum < 165f) {
@@ -543,12 +890,16 @@ public final class NightModeHook {
         if (w <= 0 || h <= 0) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null) {
-                if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT) return false;
+                if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT
+                        || lp.height == ViewGroup.LayoutParams.MATCH_PARENT) {
+                    return false;
+                }
             }
             return v instanceof TextView && !(v instanceof ViewGroup);
         }
         int screenW = v.getResources().getDisplayMetrics().widthPixels;
-        return w < screenW * 0.55f;
+        int screenH = v.getResources().getDisplayMetrics().heightPixels;
+        return w < screenW * 0.55f && h < screenH * 0.55f;
     }
 
     private static boolean isNeutralLight(int color) {
