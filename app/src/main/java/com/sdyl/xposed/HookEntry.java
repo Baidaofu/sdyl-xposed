@@ -55,6 +55,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         installSafe("OfflineHook", () -> OfflineHook.install(cl));
         installSafe("PayloadHook", () -> PayloadHook.install(cl));
         installSafe("CompletedArchiveHook", () -> CompletedArchiveHook.install(cl));
+        installSafe("DateCalendarFilterHook", () -> DateCalendarFilterHook.install(cl));
         installSafe("LongPressHooks", () -> LongPressHooks.install(cl));
         installSafe("SettingsUiHook", () -> SettingsUiHook.install(cl));
         XLog.i("entry", "all hooks ready: WHITELIST_COUNT=" + ModuleConfig.getWhitelistCodes().size()

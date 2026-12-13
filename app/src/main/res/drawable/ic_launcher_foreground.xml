@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.84"
+        android:scaleY="0.84">
+
+    <!-- 盾牌柔和外阴影 -->
+    <path
+        android:fillAlpha="0.18"
+        android:fillColor="#072252"
+        android:pathData="M54,24 L79,32.5 C80.8,33.1 82,34.8 82,36.7 L82,53.5 C82,69.8 70.6,81.4 55.3,86.7 C54.5,87 53.5,87 52.7,86.7 C37.4,81.4 26,69.8 26,53.5 L26,36.7 C26,34.8 27.2,33.1 29,32.5 Z" />
+
+    <!-- 主体白色工业安全盾牌（位于 66dp 安全区内） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,22 L78,30.2 C79.8,30.8 81,32.5 81,34.4 L81,51.2 C81,67.2 69.9,78.6 55.2,83.8 C54.4,84.1 53.6,84.1 52.8,83.8 C38.1,78.6 27,67.2 27,51.2 L27,34.4 C27,32.5 28.2,30.8 30,30.2 Z" />
+
+    <!-- 盾牌右半边微弱立体层次 -->
+    <path
+        android:fillAlpha="0.06"
+        android:fillColor="#0D47A1"
+        android:pathData="M54,22 L78,30.2 C79.8,30.8 81,32.5 81,34.4 L81,51.2 C81,67.2 69.9,78.6 55.2,83.8 C54.8,83.95 54.4,84 54,84 Z" />
+
+    <!-- 巡检完成对勾（科技蓝，圆润笔触） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41.5,52.8 L50.2,61.6 L67.2,43.8"
+        android:strokeColor="#1976D2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.8" />
+
+    <!-- 顶部巡检点标记点 -->
+    <path
+        android:fillColor="#42A5F5"
+        android:pathData="M54,32.5m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+
+    <!-- 右下角时间/调校徽章（翡翠青底 + 白色指针） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M73,72m-12.5,0a12.5,12.5 0,1 1,25 0a12.5,12.5 0,1 1,-25 0" />
+    <path
+        android:fillColor="#00BFA5"
+        android:pathData="M73,72m-10.2,0a10.2,10.2 0,1 1,20.4 0a10.2,10.2 0,1 1,-20.4 0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M73,66.2 L73,72.2 L77.4,74.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.4" />
+    </group>
+</vector>
