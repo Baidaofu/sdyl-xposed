@@ -45,34 +45,73 @@ public final class UiKit {
     public static volatile int COLOR_WARN = Color.parseColor("#D48806");
     public static volatile int COLOR_WARN_SOFT = Color.parseColor("#FFFBE6");
 
-    public static final int COLOR_SURFACE = Color.parseColor("#FFFFFF");
-    public static final int COLOR_CARD_BG = Color.parseColor("#F5F6F8");
-    public static final int COLOR_PAGE_BG = Color.parseColor("#F2F3F5");
-    public static final int COLOR_BORDER = Color.parseColor("#DCDFE6");
-    public static final int COLOR_DIVIDER = Color.parseColor("#ECEEF2");
-    public static final int COLOR_TEXT = Color.parseColor("#333333");
-    public static final int COLOR_MUTED = Color.parseColor("#666666");
-    public static final int COLOR_HINT = Color.parseColor("#999999");
+    public static volatile int COLOR_SURFACE = Color.parseColor("#FFFFFF");
+    public static volatile int COLOR_CARD_BG = Color.parseColor("#F5F6F8");
+    public static volatile int COLOR_PAGE_BG = Color.parseColor("#F2F3F5");
+    public static volatile int COLOR_BORDER = Color.parseColor("#DCDFE6");
+    public static volatile int COLOR_DIVIDER = Color.parseColor("#ECEEF2");
+    public static volatile int COLOR_TEXT = Color.parseColor("#333333");
+    public static volatile int COLOR_MUTED = Color.parseColor("#666666");
+    public static volatile int COLOR_HINT = Color.parseColor("#999999");
 
-    private static volatile boolean colorsSynced = false;
+    private static volatile int hostPrimary = Color.parseColor("#2273DA");
+    private static volatile int hostDanger = Color.parseColor("#FF6059");
+    private static volatile int hostSuccess = Color.parseColor("#2BA966");
+    private static volatile boolean hostColorsResolved = false;
+    private static volatile boolean lastAppliedNight = false;
 
     private UiKit() {}
 
-    /** 从宿主 App 资源同步主题色，确保按钮、开关、选中态与原版一像素不差。 */
+    /** 从宿主 App 资源同步主题色，并按当前夜间模式动态切换深/浅双套配色。 */
     public static void syncHostColors(Context ctx) {
-        if (colorsSynced || ctx == null) return;
-        try {
-            int p = resolveColor(ctx, "themeColor", COLOR_PRIMARY);
-            int r = resolveColor(ctx, "xjBtnRedColor", COLOR_DANGER);
-            int g = resolveColor(ctx, "xjBtnGreenColor", COLOR_SUCCESS);
-            COLOR_PRIMARY = p;
-            COLOR_PRIMARY_SOFT = blendWithWhite(p, 0.90f);
-            COLOR_DANGER = r;
-            COLOR_DANGER_SOFT = blendWithWhite(r, 0.92f);
-            COLOR_SUCCESS = g;
-            COLOR_SUCCESS_SOFT = blendWithWhite(g, 0.90f);
-            colorsSynced = true;
-        } catch (Throwable ignored) {}
+        if (ctx == null) return;
+        if (!hostColorsResolved) {
+            try {
+                hostPrimary = resolveColor(ctx, "themeColor", hostPrimary);
+                hostDanger = resolveColor(ctx, "xjBtnRedColor", hostDanger);
+                hostSuccess = resolveColor(ctx, "xjBtnGreenColor", hostSuccess);
+                hostColorsResolved = true;
+            } catch (Throwable ignored) {}
+        }
+        boolean night = NightModeHook.isNightActive(ctx);
+        if (night) {
+            COLOR_PRIMARY = Color.parseColor("#4D9BFF");
+            COLOR_PRIMARY_SOFT = Color.parseColor("#1B2D44");
+            COLOR_DANGER = Color.parseColor("#FF6B6B");
+            COLOR_DANGER_SOFT = Color.parseColor("#382024");
+            COLOR_SUCCESS = Color.parseColor("#3DDC84");
+            COLOR_SUCCESS_SOFT = Color.parseColor("#183327");
+            COLOR_WARN = Color.parseColor("#FFB74D");
+            COLOR_WARN_SOFT = Color.parseColor("#362A18");
+
+            COLOR_SURFACE = Color.parseColor("#1B1F24");
+            COLOR_CARD_BG = Color.parseColor("#232830");
+            COLOR_PAGE_BG = Color.parseColor("#111418");
+            COLOR_BORDER = Color.parseColor("#313945");
+            COLOR_DIVIDER = Color.parseColor("#272D36");
+            COLOR_TEXT = Color.parseColor("#E6ECF2");
+            COLOR_MUTED = Color.parseColor("#9BA6B4");
+            COLOR_HINT = Color.parseColor("#768292");
+        } else {
+            COLOR_PRIMARY = hostPrimary;
+            COLOR_PRIMARY_SOFT = blendWithWhite(hostPrimary, 0.90f);
+            COLOR_DANGER = hostDanger;
+            COLOR_DANGER_SOFT = blendWithWhite(hostDanger, 0.92f);
+            COLOR_SUCCESS = hostSuccess;
+            COLOR_SUCCESS_SOFT = blendWithWhite(hostSuccess, 0.90f);
+            COLOR_WARN = Color.parseColor("#D48806");
+            COLOR_WARN_SOFT = Color.parseColor("#FFFBE6");
+
+            COLOR_SURFACE = Color.parseColor("#FFFFFF");
+            COLOR_CARD_BG = Color.parseColor("#F5F6F8");
+            COLOR_PAGE_BG = Color.parseColor("#F2F3F5");
+            COLOR_BORDER = Color.parseColor("#DCDFE6");
+            COLOR_DIVIDER = Color.parseColor("#ECEEF2");
+            COLOR_TEXT = Color.parseColor("#333333");
+            COLOR_MUTED = Color.parseColor("#666666");
+            COLOR_HINT = Color.parseColor("#999999");
+        }
+        lastAppliedNight = night;
     }
 
     private static int resolveColor(Context ctx, String name, int fallback) {
@@ -496,6 +535,7 @@ public final class UiKit {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(ctx);
+        NightModeHook.markManagedDark(root);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(roundedRect(ctx, COLOR_SURFACE, 10, 0, 0));
 
@@ -624,6 +664,7 @@ public final class UiKit {
             int positiveColor,
             final Runnable onConfirm
     ) {
+        syncHostColors(ctx);
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         TextView tv = new TextView(ctx);

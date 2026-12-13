@@ -26,6 +26,7 @@ public final class SettingsUiHook {
     private static final String CLS_SETTING_ACT = "com.supcon.mes.module_patrol_common.ui.XJSettingActivity";
     private static final String TAG_PANEL = "sdyl_xposed_settings_section";
     private static final String TAG_WL_VALUE = "sdyl_xposed_wl_value";
+    private static final String TAG_NIGHT_VALUE = "sdyl_xposed_night_value";
 
     private SettingsUiHook() {}
 
@@ -65,6 +66,10 @@ public final class SettingsUiHook {
             if (wlTv instanceof TextView) {
                 ((TextView) wlTv).setText(ModuleConfig.getWhitelistCodes().size() + " 人 ›");
             }
+            View nightTv = existing.findViewWithTag(TAG_NIGHT_VALUE);
+            if (nightTv instanceof TextView) {
+                ((TextView) nightTv).setText(ModuleConfig.nightModeLabel() + " ›");
+            }
             return;
         }
         injectSection(act, cl, container);
@@ -75,6 +80,7 @@ public final class SettingsUiHook {
 
         LinearLayout section = new LinearLayout(act);
         section.setTag(TAG_PANEL);
+        NightModeHook.markManagedDark(section);
         section.setOrientation(LinearLayout.VERTICAL);
         section.setBackgroundColor(UiKit.COLOR_SURFACE);
         section.setLayoutParams(new ViewGroup.LayoutParams(
@@ -126,7 +132,17 @@ public final class SettingsUiHook {
                 }));
         section.addView(UiKit.divider(act, 16));
 
-        // 4. 全局自定义 IMEI（对齐原版「绑定MAC地址  暂未锁定 ›」样式）
+        // 4. 夜间模式（关闭 / 跟随系统 / 始终开启）
+        final TextView[] nightValHolder = new TextView[1];
+        View nightRow = nativeDetailRow(act, "夜间模式", ModuleConfig.nightModeLabel() + " ›", nightValHolder);
+        if (nightValHolder[0] != null) nightValHolder[0].setTag(TAG_NIGHT_VALUE);
+        nightRow.setOnClickListener(v -> showNightModeDialog(act, () -> {
+            if (nightValHolder[0] != null) nightValHolder[0].setText(ModuleConfig.nightModeLabel() + " ›");
+        }));
+        section.addView(nightRow);
+        section.addView(UiKit.divider(act, 16));
+
+        // 5. 全局自定义 IMEI（对齐原版「绑定MAC地址  暂未锁定 ›」样式）
         final TextView[] imeiValueHolder = new TextView[1];
         View imeiRow = nativeDetailRow(act, "全局自定义 IMEI", imeiRightText(act, cl), imeiValueHolder);
         imeiRow.setOnClickListener(v -> showDefaultImeiDialog(act, cl, () -> {
@@ -280,6 +296,45 @@ public final class SettingsUiHook {
         if (!TextUtils.isEmpty(custom)) return custom + " ›";
         String orig = PatrolBridge.currentDeviceImei(cl, ctx);
         return (TextUtils.isEmpty(orig) ? "跟随原版" : orig) + " ›";
+    }
+
+    private static void showNightModeDialog(final Activity act, final Runnable onUpdated) {
+        UiKit.syncHostColors(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        final int[] picked = {ModuleConfig.getNightMode()};
+        body.addView(UiKit.sectionLabel(act, "选择夜间模式策略"));
+        body.addView(UiKit.segmentedPills(
+                act,
+                new String[]{"关闭", "跟随系统", "始终开启"},
+                picked[0],
+                idx -> picked[0] = idx));
+        body.addView(UiKit.helperText(
+                act,
+                "开启后会将全软件纯白/浅灰背景与深色文字转为低眩光深炭黑护眼配色，保留图片与红/绿/蓝状态胶囊，拍照和签名预览不受影响。",
+                UiKit.COLOR_HINT));
+
+        final Dialog[] holder = new Dialog[1];
+        holder[0] = UiKit.showCardDialog(
+                act,
+                "夜间模式",
+                "保护夜晚暗光环境视力，切换后立即生效",
+                body,
+                "应用",
+                UiKit.COLOR_PRIMARY,
+                v -> {
+                    int prev = ModuleConfig.getNightMode();
+                    ModuleConfig.setNightMode(picked[0]);
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (onUpdated != null) onUpdated.run();
+                    if (prev != picked[0]) {
+                        NightModeHook.onNightModeChanged(act);
+                    }
+                    UiKit.toast(act, "夜间模式：" + ModuleConfig.nightModeLabel());
+                },
+                null, null
+        );
     }
 
     private static void showDefaultImeiDialog(Context ctx, ClassLoader cl, Runnable onUpdated) {

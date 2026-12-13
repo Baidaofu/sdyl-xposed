@@ -264,7 +264,7 @@ public final class LongPressHooks {
             return;
         }
 
-        bgTarget.setBackground(UiKit.roundedRect(ctx, Color.WHITE, 10, UiKit.COLOR_DANGER, 2));
+        bgTarget.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_SURFACE, 10, UiKit.COLOR_DANGER, 2));
         if (warnView != null) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < warnings.size(); i++) {

@@ -254,7 +254,7 @@ public final class DateCalendarFilterHook {
         UiKit.syncHostColors(act);
         final Object ctrl = getTaskListController(act, cl);
         SelectedDay existing = ctrl != null ? ACTIVE_DAY_BY_CTRL.get(ctrl) : null;
-        final SelectedDay[] picked = {existing != null ? existing : SelectedDay.offsetDays(-1)};
+        final SelectedDay[] picked = {existing != null ? existing : SelectedDay.offsetDays(0)};
 
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -267,8 +267,10 @@ public final class DateCalendarFilterHook {
         body.addView(tvSelected);
 
         // 快捷历史日期按钮：昨天 / 前天 / 3天前 / 今天
-        final CalendarView calendarView = new CalendarView(
-                new ContextThemeWrapper(act, android.R.style.Theme_DeviceDefault_Light_Dialog));
+        int calTheme = NightModeHook.isNightActive(act)
+                ? android.R.style.Theme_DeviceDefault_Dialog
+                : android.R.style.Theme_DeviceDefault_Light_Dialog;
+        final CalendarView calendarView = new CalendarView(new ContextThemeWrapper(act, calTheme));
         LinearLayout quickRow = new LinearLayout(act);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
@@ -402,8 +404,10 @@ public final class DateCalendarFilterHook {
         if (!(root instanceof LinearLayout)) return;
         int insertIdx = root.indexOfChild(filterBar) + 1;
 
+        UiKit.syncHostColors(act);
         LinearLayout bar = new LinearLayout(act);
         bar.setTag(TAG_DATE_BANNER);
+        NightModeHook.markManagedDark(bar);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(UiKit.COLOR_PRIMARY_SOFT);

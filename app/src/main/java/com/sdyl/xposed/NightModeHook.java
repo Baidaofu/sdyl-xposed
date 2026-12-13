@@ -1,0 +1,578 @@
+package com.sdyl.xposed;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.NinePatchDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.SurfaceView;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+/**
+ * 全局夜间模式引擎：
+ * - 支持「关闭 / 跟随系统 / 始终开启」三档，仅白名单用户生效；
+ * - 智能重映射白底、浅灰底、分割线、深灰字与高亮蓝顶栏为低眩光深炭黑护眼配色，
+ *   保留图片、红/绿/蓝状态胶囊与拍照/签字预览原色不失真；
+ * - 覆盖全部 Activity、Dialog、RecyclerView 滚动复用项、状态栏/导航栏与 WebView。
+ */
+public final class NightModeHook {
+    public static final int COLOR_BG_PAGE = 0xFF111418;
+    public static final int COLOR_BG_SURFACE = 0xFF1B1F24;
+    public static final int COLOR_BG_ELEVATED = 0xFF252B34;
+    public static final int COLOR_BG_DIVIDER = 0xFF2C333E;
+    public static final int COLOR_HEADER_NIGHT = 0xFF15355E;
+    public static final int COLOR_TEXT_PRIMARY = 0xFFE6ECF2;
+    public static final int COLOR_TEXT_SECONDARY = 0xFF98A4B3;
+    public static final int COLOR_TEXT_HINT = 0xFF6E7B8B;
+    public static final int COLOR_TEXT_ACCENT = 0xFF5BA3FF;
+
+    public static final int KEY_SKIP_NIGHT = 0x5D710030;
+    private static final int KEY_APPLIED_NIGHT = 0x5D710031;
+    private static final int KEY_LAYOUT_HOOKED = 0x5D710032;
+    private static final int KEY_LAST_PASS_AT = 0x5D710033;
+    private static final int KEY_DARKENED_TEXT = 0x5D710034;
+    private static final int KEY_DARKENED_BG_HASH = 0x5D710035;
+
+    private static volatile ClassLoader hostClassLoader;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Map<Activity, Boolean> LIVE_ACTIVITIES =
+            Collections.synchronizedMap(new WeakHashMap<Activity, Boolean>());
+
+    private NightModeHook() {}
+
+    public static void install(final ClassLoader cl) {
+        hostClassLoader = cl;
+        hookActivities();
+        hookDialogs();
+        hookRecyclerBind(cl);
+        XLog.i("night", "全局夜间模式 hook 已安装（mode=" + ModuleConfig.nightModeLabel() + "）");
+    }
+
+    /** 判断当前上下文是否应启用夜间模式（严格受白名单门禁控制）。 */
+    public static boolean isNightActive(Context ctx) {
+        ClassLoader cl = hostClassLoader;
+        if (cl == null && ctx != null) cl = ctx.getClassLoader();
+        if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return false;
+        int mode = ModuleConfig.getNightMode();
+        if (mode == ModuleConfig.NIGHT_MODE_OFF) return false;
+        if (mode == ModuleConfig.NIGHT_MODE_ON) return true;
+        Context c = ctx != null ? ctx : ModuleConfig.appContext();
+        if (c == null || c.getResources() == null) return false;
+        int uiMode = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** 标记模块自绘的已适配深色弹窗根目录，避免重复重映射。 */
+    public static void markManagedDark(View root) {
+        if (root != null) root.setTag(KEY_SKIP_NIGHT, Boolean.TRUE);
+    }
+
+    /** 切换夜间模式后立即刷新当前页，并标记其它存活页面在回到前台时同步更新。 */
+    public static void onNightModeChanged(final Activity currentAct) {
+        if (currentAct == null || currentAct.isFinishing()) return;
+        UiKit.syncHostColors(currentAct);
+        MAIN.post(() -> {
+            try {
+                currentAct.recreate();
+            } catch (Throwable t) {
+                XLog.e("night", "recreate activity failed", t);
+            }
+        });
+    }
+
+    private static void hookActivities() {
+        XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Activity)) return;
+                    final Activity act = (Activity) p.thisObject;
+                    if (isExcludedActivity(act)) return;
+                    LIVE_ACTIVITIES.put(act, Boolean.TRUE);
+                    syncActivityNightState(act);
+                } catch (Throwable t) {
+                    XLog.e("night", "Activity.onResume hook failed", t);
+                }
+            }
+        });
+    }
+
+    private static void syncActivityNightState(final Activity act) {
+        Window w = act.getWindow();
+        if (w == null) return;
+        final View decor = w.getDecorView();
+        if (decor == null) return;
+
+        boolean night = isNightActive(act);
+        Boolean prev = (Boolean) decor.getTag(KEY_APPLIED_NIGHT);
+        if (!night) {
+            if (Boolean.TRUE.equals(prev)) {
+                decor.setTag(KEY_APPLIED_NIGHT, Boolean.FALSE);
+                MAIN.post(() -> {
+                    if (!act.isFinishing()) {
+                        try {
+                            act.recreate();
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
+            return;
+        }
+
+        decor.setTag(KEY_APPLIED_NIGHT, Boolean.TRUE);
+        UiKit.syncHostColors(act);
+        applyWindowChrome(w);
+        darkenTree(decor);
+
+        // 延迟一帧再补扫一次，覆盖 onResume 后动态 post 进来的列表与异步视图
+        MAIN.postDelayed(() -> {
+            if (!act.isFinishing() && isNightActive(act)) {
+                applyWindowChrome(w);
+                darkenTree(decor);
+            }
+        }, 160L);
+
+        if (!Boolean.TRUE.equals(decor.getTag(KEY_LAYOUT_HOOKED))) {
+            decor.setTag(KEY_LAYOUT_HOOKED, Boolean.TRUE);
+            final WeakReference<Activity> ref = new WeakReference<>(act);
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    Activity a = ref.get();
+                    if (a == null || a.isFinishing()) return;
+                    if (!isNightActive(a)) return;
+                    long now = System.currentTimeMillis();
+                    Object last = decor.getTag(KEY_LAST_PASS_AT);
+                    if (last instanceof Long && now - (Long) last < 180L) return;
+                    decor.setTag(KEY_LAST_PASS_AT, now);
+                    darkenTree(decor);
+                }
+            });
+        }
+    }
+
+    private static void hookDialogs() {
+        XposedBridge.hookAllMethods(Dialog.class, "show", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    if (!(p.thisObject instanceof Dialog)) return;
+                    final Dialog d = (Dialog) p.thisObject;
+                    Context ctx = d.getContext();
+                    if (!isNightActive(ctx)) return;
+                    Window w = d.getWindow();
+                    if (w == null) return;
+                    final View decor = w.getDecorView();
+                    if (decor == null || Boolean.TRUE.equals(decor.getTag(KEY_SKIP_NIGHT))) return;
+                    darkenTree(decor);
+                    MAIN.post(() -> {
+                        if (d.isShowing() && isNightActive(ctx)) {
+                            darkenTree(decor);
+                        }
+                    });
+                } catch (Throwable t) {
+                    XLog.e("night", "Dialog.show hook failed", t);
+                }
+            }
+        });
+    }
+
+    private static void hookRecyclerBind(ClassLoader cl) {
+        try {
+            Class<?> adapterCls = XposedHelpers.findClass(
+                    "androidx.recyclerview.widget.RecyclerView$Adapter", cl);
+            XposedBridge.hookAllMethods(adapterCls, "bindViewHolder", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args == null || p.args.length == 0 || p.args[0] == null) return;
+                        Object vh = p.args[0];
+                        Object iv = XposedHelpers.getObjectField(vh, "itemView");
+                        if (iv instanceof View) {
+                            View v = (View) iv;
+                            if (isNightActive(v.getContext())) {
+                                darkenTree(v);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            XLog.e("night", "hook RecyclerView.Adapter.bindViewHolder failed", t);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyWindowChrome(Window w) {
+        try {
+            w.setBackgroundDrawable(new ColorDrawable(COLOR_BG_PAGE));
+            if (Build.VERSION.SDK_INT >= 21) {
+                w.setStatusBarColor(COLOR_HEADER_NIGHT);
+                w.setNavigationBarColor(COLOR_BG_PAGE);
+            }
+            View decor = w.getDecorView();
+            if (decor != null && Build.VERSION.SDK_INT >= 23) {
+                int flags = decor.getSystemUiVisibility();
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isExcludedActivity(Activity act) {
+        String name = act.getClass().getSimpleName();
+        return name.contains("Camera")
+                || name.contains("Picture")
+                || name.contains("ImageView")
+                || name.contains("Signature")
+                || name.contains("Face")
+                || name.contains("Scan")
+                || name.contains("Capture");
+    }
+
+    public static void darkenTree(View root) {
+        if (root == null) return;
+        if (Boolean.TRUE.equals(root.getTag(KEY_SKIP_NIGHT))) return;
+        if (root instanceof SurfaceView || root instanceof TextureView) return;
+
+        darkenSingleView(root);
+
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            int n = g.getChildCount();
+            for (int i = 0; i < n; i++) {
+                darkenTree(g.getChildAt(i));
+            }
+        }
+    }
+
+    private static void darkenSingleView(View v) {
+        if (v instanceof WebView) {
+            applyWebViewNight((WebView) v);
+        }
+
+        // 1) 背景暗化（跳过 ImageView 避免误伤图标/照片；保留有色小状态胶囊）
+        if (!(v instanceof ImageView)) {
+            Drawable bg = v.getBackground();
+            if (bg != null) {
+                int hash = System.identityHashCode(bg);
+                Object prevHash = v.getTag(KEY_DARKENED_BG_HASH);
+                if (!(prevHash instanceof Integer) || (Integer) prevHash != hash) {
+                    Drawable updated = darkenDrawable(v, bg);
+                    if (updated != bg) {
+                        v.setBackground(updated);
+                        v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(updated));
+                    } else {
+                        v.setTag(KEY_DARKENED_BG_HASH, hash);
+                    }
+                }
+            }
+        }
+
+        // 2) 文本颜色暗化
+        if (v instanceof TextView) {
+            darkenTextView((TextView) v);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyWebViewNight(WebView wv) {
+        try {
+            WebSettings s = wv.getSettings();
+            if (Build.VERSION.SDK_INT >= 33) {
+                s.setAlgorithmicDarkeningAllowed(true);
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                s.setForceDark(WebSettings.FORCE_DARK_ON);
+            }
+            wv.setBackgroundColor(COLOR_BG_PAGE);
+        } catch (Throwable ignored) {}
+    }
+
+    private static Drawable darkenDrawable(View v, Drawable d) {
+        if (d == null) return null;
+
+        if (d instanceof ColorDrawable) {
+            int orig = ((ColorDrawable) d).getColor();
+            int mapped = remapBgColor(v, orig, false);
+            if (mapped != orig) {
+                return new ColorDrawable(mapped);
+            }
+            return d;
+        }
+
+        if (d instanceof GradientDrawable) {
+            if (Build.VERSION.SDK_INT >= 24) {
+                GradientDrawable gd = (GradientDrawable) d.mutate();
+                ColorStateList csl = gd.getColor();
+                boolean hasCorners = hasCornerRadius(gd);
+                if (csl != null) {
+                    int orig = csl.getDefaultColor();
+                    int mapped = remapBgColor(v, orig, hasCorners);
+                    if (mapped != orig) {
+                        gd.setColor(mapped);
+                    }
+                }
+                darkenGradientStroke(gd);
+                return gd;
+            }
+            return d;
+        }
+
+        if (d instanceof LayerDrawable) {
+            LayerDrawable ld = (LayerDrawable) d.mutate();
+            int count = ld.getNumberOfLayers();
+            for (int i = 0; i < count; i++) {
+                Drawable child = ld.getDrawable(i);
+                Drawable next = darkenDrawable(v, child);
+                if (next != null && next != child) {
+                    ld.setDrawable(i, next);
+                }
+            }
+            return ld;
+        }
+
+        if (Build.VERSION.SDK_INT >= 23 && d instanceof DrawableWrapper) {
+            DrawableWrapper dw = (DrawableWrapper) d.mutate();
+            Drawable inner = dw.getDrawable();
+            Drawable next = darkenDrawable(v, inner);
+            if (next != null && next != inner) {
+                dw.setDrawable(next);
+            }
+            return dw;
+        }
+
+        if (d instanceof StateListDrawable) {
+            // 仅当当前态是浅灰/纯白中性底（如获取任务未选中时间胶囊）时暗化，绝不动红/绿/蓝状态胶囊
+            Drawable cur = d.getCurrent();
+            if (cur instanceof GradientDrawable && Build.VERSION.SDK_INT >= 24) {
+                ColorStateList csl = ((GradientDrawable) cur).getColor();
+                if (csl != null && isNeutralLight(csl.getDefaultColor())) {
+                    ((GradientDrawable) cur.mutate()).setColor(COLOR_BG_ELEVATED);
+                }
+            } else if (cur instanceof ColorDrawable && isNeutralLight(((ColorDrawable) cur).getColor())) {
+                return new ColorDrawable(COLOR_BG_SURFACE);
+            }
+            return d;
+        }
+
+        if (d instanceof BitmapDrawable || d instanceof NinePatchDrawable) {
+            // 非 ImageView 的装饰性容器背景图（如首页「我的待办」白底装饰条）：用深色正片叠底消除刺眼白块
+            if (!isSmallPill(v)) {
+                Drawable m = d.mutate();
+                m.setColorFilter(new PorterDuffColorFilter(COLOR_BG_SURFACE, PorterDuff.Mode.MULTIPLY));
+                return m;
+            }
+            return d;
+        }
+
+        return d;
+    }
+
+    private static void darkenGradientStroke(GradientDrawable gd) {
+        try {
+            Object state = gd.getConstantState();
+            if (state == null) return;
+            Object strokeCsl = XposedHelpers.getObjectField(state, "mStrokeColors");
+            int strokeW = XposedHelpers.getIntField(state, "mStrokeWidth");
+            if (strokeW > 0 && strokeCsl instanceof ColorStateList) {
+                int sc = ((ColorStateList) strokeCsl).getDefaultColor();
+                if (isNeutralLight(sc) || (Color.alpha(sc) > 0 && saturation(sc) < 0.16f && luminance(sc) >= 165)) {
+                    gd.setStroke(strokeW, COLOR_BG_DIVIDER);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean hasCornerRadius(GradientDrawable gd) {
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                if (gd.getCornerRadius() > 0f) return true;
+                float[] radii = gd.getCornerRadii();
+                if (radii != null) {
+                    for (float r : radii) {
+                        if (r > 0f) return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static int remapBgColor(View v, int color, boolean rounded) {
+        int a = Color.alpha(color);
+        if (a < 20) return color;
+
+        float sat = saturation(color);
+        float lum = luminance(color);
+
+        // 1) 中性白/浅灰/分割线灰
+        if (sat < 0.16f) {
+            boolean isDivider = isThinDivider(v);
+            if (isDivider && lum >= 150) {
+                return COLOR_BG_DIVIDER;
+            }
+            if (lum >= 238) {
+                // 纯白：输入框/圆角胶囊用稍浅的 ELEVATED，普通卡片/白底容器用 SURFACE
+                if (v instanceof EditText) return COLOR_BG_ELEVATED;
+                return COLOR_BG_SURFACE;
+            }
+            if (lum >= 210) {
+                // 浅灰（#F2F3F5 / #F6F6F6 / #EEEEEE）：小胶囊/按钮/输入框用 ELEVATED，大页面底用 PAGE
+                if (rounded || v instanceof TextView) return COLOR_BG_ELEVATED;
+                return COLOR_BG_PAGE;
+            }
+            if (lum >= 165) {
+                return COLOR_BG_DIVIDER;
+            }
+            return color;
+        }
+
+        // 2) 高亮品牌蓝顶栏（仅降亮宽大的顶栏/标题条，保留小「已检」状态胶囊与主按钮）
+        if (isBrandBlue(color) && !isSmallPill(v)) {
+            return COLOR_HEADER_NIGHT;
+        }
+
+        return color;
+    }
+
+    private static void darkenTextView(TextView tv) {
+        int cur = tv.getCurrentTextColor();
+        if (Color.alpha(cur) < 20) return;
+
+        // 保护：如果当前按钮/胶囊本身是高饱和深/彩色实底（红/绿/蓝），保留白字
+        float lum = luminance(cur);
+        float sat = saturation(cur);
+
+        // 处理 RadioButton / CheckBox 等带选中态的 ColorStateList，避免覆盖选中高亮
+        ColorStateList csl = tv.getTextColors();
+        if (tv instanceof CompoundButton && csl != null && csl.isStateful()) {
+            if (!Boolean.TRUE.equals(tv.getTag(KEY_DARKENED_TEXT))) {
+                int defColor = csl.getDefaultColor();
+                if (saturation(defColor) < 0.18f && luminance(defColor) < 165) {
+                    int checkedColor = COLOR_TEXT_ACCENT;
+                    int[][] states = new int[][]{
+                            new int[]{android.R.attr.state_checked},
+                            new int[]{android.R.attr.state_selected},
+                            new int[]{}
+                    };
+                    int[] colors = new int[]{checkedColor, checkedColor, COLOR_TEXT_SECONDARY};
+                    tv.setTextColor(new ColorStateList(states, colors));
+                    tv.setTag(KEY_DARKENED_TEXT, Boolean.TRUE);
+                }
+            }
+            return;
+        }
+
+        if (sat < 0.18f) {
+            if (lum < 85f) {
+                tv.setTextColor(COLOR_TEXT_PRIMARY);
+            } else if (lum < 165f) {
+                tv.setTextColor(COLOR_TEXT_SECONDARY);
+            }
+        } else if (isBrandBlue(cur) && lum < 160f) {
+            // 深蓝文字在暗底上提亮为柔和亮蓝，避免暗底暗字看不清
+            if (!(tv instanceof Button && isColoredBg(tv))) {
+                tv.setTextColor(COLOR_TEXT_ACCENT);
+            }
+        }
+
+        if (tv instanceof EditText) {
+            tv.setHintTextColor(COLOR_TEXT_HINT);
+        }
+    }
+
+    private static boolean isColoredBg(View v) {
+        Drawable bg = v.getBackground();
+        if (bg instanceof ColorDrawable) {
+            return saturation(((ColorDrawable) bg).getColor()) >= 0.25f;
+        }
+        if (bg instanceof GradientDrawable && Build.VERSION.SDK_INT >= 24) {
+            ColorStateList c = ((GradientDrawable) bg).getColor();
+            return c != null && saturation(c.getDefaultColor()) >= 0.25f;
+        }
+        return false;
+    }
+
+    private static boolean isThinDivider(View v) {
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp == null) return false;
+        int maxThin = UiKit.dp(v.getContext(), 2);
+        return (lp.height > 0 && lp.height <= maxThin) || (lp.width > 0 && lp.width <= maxThin);
+    }
+
+    private static boolean isSmallPill(View v) {
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w <= 0 || h <= 0) {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null) {
+                if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT) return false;
+            }
+            return v instanceof TextView && !(v instanceof ViewGroup);
+        }
+        int screenW = v.getResources().getDisplayMetrics().widthPixels;
+        return w < screenW * 0.55f;
+    }
+
+    private static boolean isNeutralLight(int color) {
+        return Color.alpha(color) >= 20 && saturation(color) < 0.16f && luminance(color) >= 200f;
+    }
+
+    private static boolean isBrandBlue(int color) {
+        int r = Color.red(color);
+        int g = Color.green(color);
+        int b = Color.blue(color);
+        return b > r + 45 && b > g + 10 && b >= 140;
+    }
+
+    private static float luminance(int color) {
+        return 0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color);
+    }
+
+    private static float saturation(int color) {
+        int r = Color.red(color);
+        int g = Color.green(color);
+        int b = Color.blue(color);
+        int max = Math.max(r, Math.max(g, b));
+        int min = Math.min(r, Math.min(g, b));
+        if (max == 0) return 0f;
+        return (max - min) / (float) max;
+    }
+}

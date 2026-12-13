@@ -51,6 +51,7 @@ public class HookEntry implements IXposedHookLoadPackage {
             CmdReceiver.register(ctx);
         }
         installSafe("WhitelistEntryHook", () -> WhitelistEntryHook.install(cl));
+        installSafe("NightModeHook", () -> NightModeHook.install(cl));
         installSafe("UploadGateHook", () -> UploadGateHook.install(cl));
         installSafe("OfflineHook", () -> OfflineHook.install(cl));
         installSafe("PayloadHook", () -> PayloadHook.install(cl));

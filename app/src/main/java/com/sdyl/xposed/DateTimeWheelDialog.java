@@ -56,6 +56,7 @@ public final class DateTimeWheelDialog {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(ctx);
+        NightModeHook.markManagedDark(root);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_SURFACE, 10, 0, 0));
         root.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 15), UiKit.dp(ctx, 16), UiKit.dp(ctx, 14));

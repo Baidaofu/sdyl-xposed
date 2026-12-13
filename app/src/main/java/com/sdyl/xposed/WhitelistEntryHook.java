@@ -123,20 +123,22 @@ public final class WhitelistEntryHook {
         dlg.setCancelable(true);
         dlg.setCanceledOnTouchOutside(true);
 
+        UiKit.syncHostColors(ctx);
         LinearLayout root = new LinearLayout(ctx);
+        NightModeHook.markManagedDark(root);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(UiKit.roundedRect(ctx, Color.WHITE, 10, 0, 0));
+        root.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_SURFACE, 10, 0, 0));
         int pad = UiKit.dp(ctx, 14);
         root.setPadding(pad, pad, pad, pad);
 
         final EditText et = new EditText(ctx);
         et.setHint(null);
         et.setText("");
-        et.setTextColor(0xFF222222);
+        et.setTextColor(UiKit.COLOR_TEXT);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         et.setSingleLine(true);
         et.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        et.setBackground(UiKit.roundedRect(ctx, 0xFFF7F8FA, 6, 0xFFD9DCE0, 1));
+        et.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_BORDER, 1));
         et.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 10), UiKit.dp(ctx, 12), UiKit.dp(ctx, 10));
         et.setMinHeight(UiKit.dp(ctx, 44));
         et.setLayoutParams(new LinearLayout.LayoutParams(
