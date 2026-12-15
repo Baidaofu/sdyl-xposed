@@ -100,6 +100,7 @@ public final class PatrolDialogs {
 
     public static void showStartTimeDialog(final Context ctx, final ClassLoader cl, final Object task) {
         if (ctx == null || task == null) return;
+        UiKit.syncHostColors(ctx);
         final String tableNo = PatrolBridge.str(task, "tableNo");
         final Object dbTask = PatrolBridge.getTaskByTableNo(cl, tableNo);
         final Object target = dbTask != null ? dbTask : task;
@@ -111,11 +112,20 @@ public final class PatrolDialogs {
         final long initMs = TimeRules.suggestStartTime(
                 existingStart, planStart, planEnd, System.currentTimeMillis());
 
-        final boolean[] markRunning = {PatrolBridge.STATE_ISSUED.equals(PatrolBridge.idValueId(target, "taskState"))};
         final boolean[] clearDelay = {false};
+
+        // 默认开始人：优先已有 executeUser / 日志开始人，其次当前登录账号
+        StaffDirectory.StaffInfo initStarter = resolveInitialStarter(cl, target);
+        final String[] starterId = {initStarter.staffId};
+        final String[] starterName = {initStarter.name};
 
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView serverCard = buildTaskServerCard(ctx, ServerSnapshotStore.get(tableNo), true);
+        body.addView(serverCard);
+        ServerSnapshotStore.fetchTaskSnapshotAsync(cl, target,
+                snap -> updateTaskServerCard(serverCard, snap, true));
 
         body.addView(UiKit.banner(
                 ctx,
@@ -141,12 +151,20 @@ public final class PatrolDialogs {
                 planStart, planEnd, timeControl.getMillis(), existingEnd,
                 PatrolBridge.collectAreaTimePoints(cl, tableNo, null)));
 
-        body.addView(UiKit.switchCard(
+        body.addView(UiKit.sectionLabel(ctx, "状态变更人（开始人）"));
+        final TextView starterDisplay = buildStaffRow(ctx, starterId[0], starterName[0], null);
+        starterDisplay.setOnClickListener(v -> StaffPickerDialog.show(
+                ctx, cl, target, starterId[0], starterName[0],
+                picked -> {
+                    starterId[0] = picked.staffId;
+                    starterName[0] = picked.name;
+                    starterDisplay.setText(formatStaffLabel(picked.name, picked.staffId));
+                }));
+        body.addView(starterDisplay);
+        body.addView(UiKit.helperText(
                 ctx,
-                "将本地任务状态置为「进行中」",
-                "方便本地继续操作各巡检点（绝不上传状态）",
-                markRunning[0],
-                checked -> markRunning[0] = checked));
+                "写入本地执行人与上传操作日志（log）；待检任务保存后自动置为「进行中」，进行中修改则保持原状态",
+                UiKit.COLOR_HINT));
 
         body.addView(UiKit.switchCard(
                 ctx,
@@ -165,7 +183,8 @@ public final class PatrolDialogs {
                 UiKit.COLOR_PRIMARY,
                 v -> {
                     String msg = PatrolBridge.saveLocalStartTime(
-                            cl, target, timeControl.getMillis(), markRunning[0], clearDelay[0]);
+                            cl, target, timeControl.getMillis(), clearDelay[0],
+                            starterId[0], starterName[0]);
                     if (holder[0] != null) holder[0].dismiss();
                     UiKit.toast(ctx, msg);
                 },
@@ -178,11 +197,12 @@ public final class PatrolDialogs {
     }
 
     // -------------------------------------------------------------------------
-    // 3. 设置本地实际结束时间（可选上传，二次确认）
+    // 3. 设置本地实际结束时间（进行中长按「结束」，可选上传 + 二次确认）
     // -------------------------------------------------------------------------
 
     public static void showEndTimeDialog(final Context ctx, final ClassLoader cl, final Object task) {
         if (ctx == null || task == null) return;
+        UiKit.syncHostColors(ctx);
         final String tableNo = PatrolBridge.str(task, "tableNo");
         final Object dbTask = PatrolBridge.getTaskByTableNo(cl, tableNo);
         final Object target = dbTask != null ? dbTask : task;
@@ -211,6 +231,11 @@ public final class PatrolDialogs {
 
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView serverCard = buildTaskServerCard(ctx, ServerSnapshotStore.get(tableNo), false);
+        body.addView(serverCard);
+        ServerSnapshotStore.fetchTaskSnapshotAsync(cl, target,
+                snap -> updateTaskServerCard(serverCard, snap, false));
 
         body.addView(UiKit.helperText(
                 ctx,
@@ -337,6 +362,201 @@ public final class PatrolDialogs {
     }
 
     // -------------------------------------------------------------------------
+    // 3B. 已检任务：同时编辑本地实际开始与结束时间（长按「已检」，实时校验完整时间链）
+    // -------------------------------------------------------------------------
+
+    public static void showCompletedStartEndDialog(final Context ctx, final ClassLoader cl, final Object task) {
+        if (ctx == null || task == null) return;
+        UiKit.syncHostColors(ctx);
+        final String tableNo = PatrolBridge.str(task, "tableNo");
+        final Object dbTask = PatrolBridge.getTaskByTableNo(cl, tableNo);
+        final Object target = dbTask != null ? dbTask : task;
+
+        final long planStart = PatrolBridge.longField(target, "startTime");
+        final long planEnd = PatrolBridge.longField(target, "endTime");
+        final long existingStart = PatrolBridge.longField(target, "actualStartTime");
+        final long existingEnd = PatrolBridge.longField(target, "actualEndTime");
+        final long now = System.currentTimeMillis();
+        final long initStartMs = TimeRules.suggestStartTime(existingStart, planStart, planEnd, now);
+        final long initEndMs = TimeRules.suggestEndTime(existingEnd, planStart, planEnd, now);
+
+        StaffDirectory.StaffInfo initStarter = resolveInitialStarter(cl, target);
+        final String[] starterId = {initStarter.staffId};
+        final String[] starterName = {initStarter.name};
+
+        StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
+        final String[] finisherId = {
+                !TextUtils.isEmpty(PatrolBridge.str(target, "completeStaff"))
+                        ? PatrolBridge.str(target, "completeStaff") : me.staffId
+        };
+        final String[] finisherName = {
+                !TextUtils.isEmpty(PatrolBridge.str(target, "completeStaffName"))
+                        ? PatrolBridge.str(target, "completeStaffName") : me.name
+        };
+
+        final boolean[] clearDelayStart = {false};
+        final boolean[] clearDelayEnd = {false};
+        final boolean[] uploadNow = {false};
+        final boolean[] uploadFullTask = {false};
+
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView serverCard = buildTaskServerCard(ctx, ServerSnapshotStore.get(tableNo), true);
+        body.addView(serverCard);
+        ServerSnapshotStore.fetchTaskSnapshotAsync(cl, target,
+                snap -> updateTaskServerCard(serverCard, snap, true));
+
+        body.addView(UiKit.helperText(
+                ctx,
+                "计划时间：" + TimeRules.formatFull(planStart) + " ~ " + TimeRules.formatFull(planEnd)
+                        + "\n当前本地开始：" + TimeRules.formatFull(existingStart)
+                        + "\n当前本地结束：" + TimeRules.formatFull(existingEnd),
+                UiKit.COLOR_MUTED));
+
+        final TextView checkBanner = UiKit.banner(ctx, "", UiKit.COLOR_SUCCESS_SOFT, UiKit.COLOR_SUCCESS);
+        final UiKit.DateTimeControl[] startHolder = new UiKit.DateTimeControl[1];
+        final UiKit.DateTimeControl[] endHolder = new UiKit.DateTimeControl[1];
+
+        Runnable revalidate = () -> {
+            long sMs = startHolder[0] != null ? startHolder[0].getMillis() : initStartMs;
+            long eMs = endHolder[0] != null ? endHolder[0].getMillis() : initEndMs;
+            renderTimeCheck(checkBanner, TimeRules.check(
+                    planStart, planEnd, sMs, eMs,
+                    PatrolBridge.collectAreaTimePoints(cl, tableNo, null)));
+        };
+
+        body.addView(UiKit.sectionLabel(ctx, "本地实际开始时间"));
+        startHolder[0] = new UiKit.DateTimeControl(ctx, initStartMs, pickedMs -> revalidate.run());
+        body.addView(startHolder[0].root);
+
+        body.addView(UiKit.sectionLabel(ctx, "状态变更人（开始人）"));
+        final TextView starterDisplay = buildStaffRow(ctx, starterId[0], starterName[0], null);
+        starterDisplay.setOnClickListener(v -> StaffPickerDialog.show(
+                ctx, cl, target, starterId[0], starterName[0],
+                picked -> {
+                    starterId[0] = picked.staffId;
+                    starterName[0] = picked.name;
+                    starterDisplay.setText(formatStaffLabel(picked.name, picked.staffId));
+                }));
+        body.addView(starterDisplay);
+
+        body.addView(UiKit.sectionLabel(ctx, "本地实际结束时间"));
+        endHolder[0] = new UiKit.DateTimeControl(ctx, initEndMs, pickedMs -> revalidate.run());
+        body.addView(endHolder[0].root);
+
+        body.addView(UiKit.sectionLabel(ctx, "任务完成人"));
+        final TextView finisherDisplay = buildStaffRow(ctx, finisherId[0], finisherName[0], null);
+        finisherDisplay.setOnClickListener(v -> StaffPickerDialog.show(
+                ctx, cl, target, finisherId[0], finisherName[0],
+                picked -> {
+                    finisherId[0] = picked.staffId;
+                    finisherName[0] = picked.name;
+                    finisherDisplay.setText(formatStaffLabel(picked.name, picked.staffId));
+                }));
+        body.addView(finisherDisplay);
+
+        body.addView(checkBanner);
+        revalidate.run();
+
+        body.addView(UiKit.switchCard(
+                ctx,
+                "清空延迟开始原因",
+                "把 delayedStartReason 置空字符串",
+                false,
+                checked -> clearDelayStart[0] = checked));
+
+        body.addView(UiKit.switchCard(
+                ctx,
+                "清空延迟结束原因",
+                "把 delayedEndReason 置空字符串",
+                false,
+                checked -> clearDelayEnd[0] = checked));
+
+        final LinearLayout uploadModeBox = new LinearLayout(ctx);
+        uploadModeBox.setOrientation(LinearLayout.VERTICAL);
+        uploadModeBox.setVisibility(View.GONE);
+        uploadModeBox.addView(UiKit.sectionLabel(ctx, "上传内容范围"));
+        uploadModeBox.addView(UiKit.segmentedPills(
+                ctx,
+                new String[]{"仅上传结束时间", "整单打包上传（含开始与各点）"},
+                0,
+                idx -> uploadFullTask[0] = (idx == 1)));
+        uploadModeBox.addView(UiKit.banner(
+                ctx,
+                "注意：若服务器已记录实际开始时间，仅可覆盖结束时间；整单离线补传适用于未上传过开始时间的任务。",
+                UiKit.COLOR_DANGER_SOFT,
+                UiKit.COLOR_DANGER));
+
+        body.addView(UiKit.switchCard(
+                ctx,
+                "保存后立即上传到服务端",
+                "默认关闭（只写本地）；受安全模式总闸门约束",
+                false,
+                checked -> {
+                    uploadNow[0] = checked;
+                    uploadModeBox.setVisibility(checked ? View.VISIBLE : View.GONE);
+                }));
+        body.addView(uploadModeBox);
+
+        final Dialog[] holder = new Dialog[1];
+        holder[0] = UiKit.showCardDialog(
+                ctx,
+                "编辑开始与结束时间（已检）",
+                tableNo,
+                body,
+                "保存",
+                UiKit.COLOR_PRIMARY,
+                v -> {
+                    final long sMs = startHolder[0].getMillis();
+                    final long eMs = endHolder[0].getMillis();
+                    if (!uploadNow[0]) {
+                        String msg = PatrolBridge.saveLocalStartAndEndTime(
+                                cl, target,
+                                sMs, starterId[0], starterName[0], clearDelayStart[0],
+                                eMs, finisherId[0], finisherName[0], clearDelayEnd[0]);
+                        if (holder[0] != null) holder[0].dismiss();
+                        UiKit.toast(ctx, msg + "（未上传）");
+                        return;
+                    }
+                    String confirmMsg = uploadFullTask[0]
+                            ? "将把整单（实际开始 + 所有已签到巡检点 + 实际结束）打包上传。\n\n"
+                              + "• 若服务器此前已记录实际开始时间，后台可能无法覆盖；\n"
+                              + "• 上传后服务器会记录「最后修改时间」，无法本地覆盖。\n\n确认继续？"
+                            : "将只上报「实际结束时间」（不覆盖开始时间与各巡检点）。\n\n"
+                              + "• 上传后服务器会记录「最后修改时间」，无法本地覆盖。\n\n确认继续？";
+                    UiKit.showConfirm(
+                            ctx,
+                            "上传二次确认",
+                            confirmMsg,
+                            "确认保存并上传",
+                            UiKit.COLOR_DANGER,
+                            () -> {
+                                PatrolBridge.saveLocalStartAndEndTime(
+                                        cl, target,
+                                        sMs, starterId[0], starterName[0], clearDelayStart[0],
+                                        eMs, finisherId[0], finisherName[0], clearDelayEnd[0]);
+                                String r = PatrolBridge.uploadTaskOrArea(
+                                        cl, target, null,
+                                        uploadFullTask[0] ? PatrolBridge.UploadMode.FULL_TASK : PatrolBridge.UploadMode.END_ONLY,
+                                        clearDelayEnd[0]);
+                                if (holder[0] != null) holder[0].dismiss();
+                                UiKit.toast(ctx, r);
+                            });
+                },
+                "预览 JSON",
+                v -> showJsonPreviewDialog(
+                        ctx,
+                        "待上传载荷预览（" + tableNo + "）",
+                        PatrolBridge.buildPreviewJson(
+                                cl, target, null,
+                                uploadNow[0] && !uploadFullTask[0]
+                                        ? PatrolBridge.UploadMode.END_ONLY
+                                        : PatrolBridge.UploadMode.FULL_TASK))
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // 4. 巡检点完整编辑面板（长按任务窗口的巡检点卡片！）
     // -------------------------------------------------------------------------
 
@@ -405,13 +625,19 @@ public final class PatrolDialogs {
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        // 计划时间参考条
+        // 计划时间参考条 + 本巡检点服务器记录
         body.addView(UiKit.helperText(
                 ctx,
                 "任务计划：" + TimeRules.formatShort(planStart) + " ~ " + TimeRules.formatShort(planEnd)
                         + " · 进度 " + PatrolBridge.intField(targetArea, "finishNum")
                         + "/" + PatrolBridge.intField(targetArea, "totalNum"),
                 UiKit.COLOR_MUTED));
+        final TextView areaServerCard = buildAreaServerCard(ctx, ServerSnapshotStore.get(tableNo), areaId);
+        body.addView(areaServerCard);
+        if (dbTask != null) {
+            ServerSnapshotStore.fetchTaskSnapshotAsync(cl, dbTask,
+                    snap -> updateAreaServerCard(areaServerCard, snap, areaId));
+        }
 
         // 1. 巡检结果（已检·正常 / 已检·异常 / 未检重置）
         body.addView(UiKit.sectionLabel(ctx, "巡检状态与结论"));
@@ -686,6 +912,7 @@ public final class PatrolDialogs {
 
     public static void showScheduleOverviewDialog(final Context ctx, final ClassLoader cl, final Object task) {
         if (ctx == null || task == null) return;
+        UiKit.syncHostColors(ctx);
         final String tableNo = PatrolBridge.str(task, "tableNo");
         final Object dbTask = PatrolBridge.getTaskByTableNo(cl, tableNo);
         final Object target = dbTask != null ? dbTask : task;
@@ -700,9 +927,15 @@ public final class PatrolDialogs {
         final String[] staffId = {me.staffId};
         final String[] staffName = {me.name};
         final TimeRules.GeneratedSchedule[] previewSched = {null};
+        final boolean[] capToNow = {ModuleConfig.isRandomCapNow()};
 
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView serverCard = buildOverviewServerCard(ctx, ServerSnapshotStore.get(tableNo));
+        body.addView(serverCard);
+        ServerSnapshotStore.fetchTaskSnapshotAsync(cl, target,
+                snap -> updateOverviewServerCard(serverCard, snap));
 
         final TextView summaryView = UiKit.banner(ctx, "", UiKit.COLOR_CARD_BG, UiKit.COLOR_TEXT);
         summaryView.setTypeface(Typeface.MONOSPACE);
@@ -711,7 +944,17 @@ public final class PatrolDialogs {
         final TextView checkBanner = UiKit.banner(ctx, "", UiKit.COLOR_SUCCESS_SOFT, UiKit.COLOR_SUCCESS);
         body.addView(checkBanner);
 
+        Runnable styleNormalPreview = () -> {
+            summaryView.setTextColor(UiKit.COLOR_TEXT);
+            summaryView.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_BORDER, 1));
+        };
+        Runnable styleErrorPreview = () -> {
+            summaryView.setTextColor(UiKit.COLOR_DANGER);
+            summaryView.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 6, UiKit.COLOR_DANGER, 2));
+        };
+
         Runnable showCurrent = () -> {
+            styleNormalPreview.run();
             StringBuilder sb = new StringBuilder();
             sb.append("计划：").append(TimeRules.formatShort(planStart))
                     .append(" ~ ").append(TimeRules.formatShort(planEnd)).append("\n");
@@ -744,19 +987,43 @@ public final class PatrolDialogs {
                 }));
         body.addView(tvStaff);
 
+        body.addView(UiKit.switchCard(
+                ctx,
+                "随机结束时间不超过当前系统时间",
+                "开启后所有随机时间均 ≤ 当前时刻；若当前时间过早不足以按 2 分钟间隔排布，预览框将标红提示",
+                capToNow[0],
+                checked -> {
+                    capToNow[0] = checked;
+                    ModuleConfig.setRandomCapNow(checked);
+                }));
+
         TextView btnGen = UiKit.pillButton(ctx, "🎲 随机生成一组合理时间（预览）", false, UiKit.COLOR_PRIMARY);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         glp.topMargin = UiKit.dp(ctx, 12);
         btnGen.setLayoutParams(glp);
         btnGen.setOnClickListener(v -> {
-            TimeRules.GeneratedSchedule sched = TimeRules.generateSchedule(planStart, planEnd, areas.size());
-            if (sched == null) {
-                UiKit.toast(ctx, "计划窗口太窄，无法排下 " + areas.size() + " 个巡检点（每点间隔需 ≥ 2 分钟）");
+            long nowMs = System.currentTimeMillis();
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleCapped(
+                    planStart, planEnd, areas.size(), nowMs, capToNow[0]);
+            if (!res.isOk()) {
+                previewSched[0] = null;
+                styleErrorPreview.run();
+                summaryView.setText("⚠ 无法生成合理随机时间\n" + res.errorMessage
+                        + "\n\n• 计划窗口：" + TimeRules.formatShort(planStart) + " ~ " + TimeRules.formatShort(planEnd)
+                        + "\n• 当前时间：" + TimeRules.formatFull(nowMs)
+                        + "\n• 巡检点数：" + areas.size() + " 个（每相邻两点间隔需 ≥ 2 分钟）");
+                checkBanner.setText("✕ " + res.errorMessage);
+                checkBanner.setTextColor(UiKit.COLOR_DANGER);
+                checkBanner.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 10, UiKit.COLOR_DANGER, 1));
                 return;
             }
+            TimeRules.GeneratedSchedule sched = res.schedule;
             previewSched[0] = sched;
-            StringBuilder sb = new StringBuilder("【待写入预览 · 刷卡签到 · 全部正常】\n");
+            styleNormalPreview.run();
+            StringBuilder sb = new StringBuilder(capToNow[0]
+                    ? "【待写入预览 · ≤ 当前时间 · 刷卡签到 · 全部正常】\n"
+                    : "【待写入预览 · 刷卡签到 · 全部正常】\n");
             sb.append("开始：").append(TimeRules.formatFull(sched.start)).append("\n");
             List<TimeRules.NamedPoint> pts = new ArrayList<>();
             for (int i = 0; i < areas.size() && i < sched.points.size(); i++) {
@@ -782,7 +1049,7 @@ public final class PatrolDialogs {
                 UiKit.COLOR_PRIMARY,
                 v -> {
                     if (previewSched[0] == null) {
-                        UiKit.toast(ctx, "请先点击「随机生成一组合理时间」查看方案");
+                        UiKit.toast(ctx, "请先生成一组通过校验的随机时间方案");
                         return;
                     }
                     String msg = PatrolBridge.applyScheduleToTask(
@@ -832,8 +1099,195 @@ public final class PatrolDialogs {
     }
 
     // -------------------------------------------------------------------------
-    // 内部小组件
+    // 内部小组件：人员选择 & 服务器记录卡片
     // -------------------------------------------------------------------------
+
+    private static StaffDirectory.StaffInfo resolveInitialStarter(ClassLoader cl, Object target) {
+        String execId = PatrolBridge.readExecuteUserId(target);
+        if (!TextUtils.isEmpty(execId)) {
+            StaffDirectory.StaffInfo hit = StaffDirectory.findById(cl, execId);
+            if (hit != null && !hit.name.isEmpty()) return hit;
+        }
+        TaskLogRules.LogInfo logInfo = TaskLogRules.parseLog(PatrolBridge.str(target, "log"));
+        if (!logInfo.starterName.isEmpty()) {
+            List<StaffDirectory.StaffInfo> hits = StaffDirectory.search(cl, logInfo.starterName, 3);
+            for (StaffDirectory.StaffInfo h : hits) {
+                if (logInfo.starterName.equals(h.name)) return h;
+            }
+            return new StaffDirectory.StaffInfo(execId, logInfo.starterName, "", "", "");
+        }
+        return StaffDirectory.currentAccount(cl);
+    }
+
+    private static TextView buildTaskServerCard(
+            Context ctx,
+            ServerSnapshotStore.TaskSnapshot snap,
+            boolean emphasizeStartLock
+    ) {
+        TextView tv = UiKit.banner(ctx, "", UiKit.COLOR_CARD_BG, UiKit.COLOR_MUTED);
+        updateTaskServerCard(tv, snap, emphasizeStartLock);
+        return tv;
+    }
+
+    private static void updateTaskServerCard(
+            TextView tv,
+            ServerSnapshotStore.TaskSnapshot snap,
+            boolean emphasizeStartLock
+    ) {
+        if (tv == null) return;
+        Context ctx = tv.getContext();
+        if (snap == null) {
+            tv.setText("☁ 服务器记录：暂未同步（联网刷新任务列表或打开任务后自动显示）");
+            tv.setTextColor(UiKit.COLOR_HINT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_DIVIDER, 1));
+            return;
+        }
+
+        boolean lockedStart = snap.hasServerStart();
+        StringBuilder sb = new StringBuilder();
+        if (lockedStart && emphasizeStartLock) {
+            sb.append("⚠ 服务器已记录实际开始时间（已锁定，本地修改通常无法覆盖）");
+        } else {
+            sb.append("☁ 服务器记录");
+            if (!snap.stateLabel.isEmpty()) sb.append(" · ").append(snap.stateLabel);
+        }
+
+        String claimer = snap.bestClaimerSummary();
+        if (!claimer.isEmpty()) {
+            sb.append("\n• 领取：").append(claimer);
+        }
+        if (lockedStart) {
+            sb.append("\n• 开始：").append(TimeRules.formatFull(snap.actualStartTime));
+            String starter = snap.bestStarterName();
+            if (!starter.isEmpty()) sb.append(" · ").append(starter);
+        } else {
+            sb.append("\n• 开始：暂未记录");
+        }
+        if (snap.hasServerEnd()) {
+            sb.append("\n• 结束：").append(TimeRules.formatFull(snap.actualEndTime));
+            String finisher = snap.bestFinisherName();
+            if (!finisher.isEmpty()) sb.append(" · ").append(finisher);
+        } else {
+            sb.append("\n• 结束：暂未记录");
+        }
+
+        tv.setText(sb.toString());
+        if (lockedStart && emphasizeStartLock) {
+            tv.setTextColor(UiKit.COLOR_DANGER);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 6, UiKit.COLOR_DANGER, 1));
+        } else {
+            tv.setTextColor(UiKit.COLOR_TEXT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_PRIMARY_SOFT, 6, UiKit.COLOR_BORDER, 1));
+        }
+    }
+
+    private static TextView buildAreaServerCard(
+            Context ctx,
+            ServerSnapshotStore.TaskSnapshot snap,
+            String areaId
+    ) {
+        TextView tv = UiKit.banner(ctx, "", UiKit.COLOR_CARD_BG, UiKit.COLOR_MUTED);
+        updateAreaServerCard(tv, snap, areaId);
+        return tv;
+    }
+
+    private static void updateAreaServerCard(
+            TextView tv,
+            ServerSnapshotStore.TaskSnapshot snap,
+            String areaId
+    ) {
+        if (tv == null) return;
+        Context ctx = tv.getContext();
+        if (snap == null) {
+            tv.setText("☁ 服务器记录（本点）：暂未同步");
+            tv.setTextColor(UiKit.COLOR_HINT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_DIVIDER, 1));
+            return;
+        }
+        ServerSnapshotStore.AreaRecord ar = snap.areas.get(areaId);
+        StringBuilder sb = new StringBuilder();
+        if (ar != null && (ar.signed || ar.cardTime > 0L)) {
+            sb.append("☁ 服务器记录（本点）：");
+            if (!ar.signStaffName.isEmpty()) sb.append(ar.signStaffName).append(" · ");
+            sb.append(TimeRules.formatFull(ar.cardTime));
+            if (!ar.payCardLabel.isEmpty()) sb.append("（").append(ar.payCardLabel).append("）");
+            if (ar.totalNum > 0) sb.append(" · ").append(ar.finishNum).append("/").append(ar.totalNum);
+            tv.setTextColor(UiKit.COLOR_TEXT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_PRIMARY_SOFT, 6, UiKit.COLOR_BORDER, 1));
+        } else if (!snap.areas.isEmpty()) {
+            sb.append("☁ 服务器记录（本点）：暂未签到");
+            tv.setTextColor(UiKit.COLOR_MUTED);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_DIVIDER, 1));
+        } else {
+            sb.append("☁ 服务器记录（本点）：尚未拉取站点明细");
+            tv.setTextColor(UiKit.COLOR_HINT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_DIVIDER, 1));
+        }
+        if (snap.hasServerStart()) {
+            sb.append("\n• 服务器任务开始：").append(TimeRules.formatFull(snap.actualStartTime));
+            String starter = snap.bestStarterName();
+            if (!starter.isEmpty()) sb.append(" · ").append(starter);
+        }
+        tv.setText(sb.toString());
+    }
+
+    private static TextView buildOverviewServerCard(Context ctx, ServerSnapshotStore.TaskSnapshot snap) {
+        TextView tv = UiKit.banner(ctx, "", UiKit.COLOR_CARD_BG, UiKit.COLOR_MUTED);
+        updateOverviewServerCard(tv, snap);
+        return tv;
+    }
+
+    private static void updateOverviewServerCard(TextView tv, ServerSnapshotStore.TaskSnapshot snap) {
+        if (tv == null) return;
+        Context ctx = tv.getContext();
+        if (snap == null) {
+            tv.setText("☁ 服务器当前记录：暂未同步（联网后自动更新）");
+            tv.setTextColor(UiKit.COLOR_HINT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_CARD_BG, 6, UiKit.COLOR_DIVIDER, 1));
+            return;
+        }
+        StringBuilder sb = new StringBuilder("☁ 服务器当前记录");
+        if (!snap.stateLabel.isEmpty()) sb.append("（").append(snap.stateLabel).append("）");
+        String claimer = snap.bestClaimerSummary();
+        if (!claimer.isEmpty()) sb.append("\n• 领取：").append(claimer);
+        if (snap.hasServerStart()) {
+            sb.append("\n• 开始：").append(TimeRules.formatFull(snap.actualStartTime));
+            String starter = snap.bestStarterName();
+            if (!starter.isEmpty()) sb.append(" · ").append(starter);
+            sb.append("（已锁定）");
+        } else {
+            sb.append("\n• 开始：暂未记录");
+        }
+        if (snap.hasServerEnd()) {
+            sb.append("\n• 结束：").append(TimeRules.formatFull(snap.actualEndTime));
+            String finisher = snap.bestFinisherName();
+            if (!finisher.isEmpty()) sb.append(" · ").append(finisher);
+        }
+        int signedCnt = snap.signedAreaCount();
+        if (signedCnt > 0) {
+            sb.append("\n• 已签到站点（").append(signedCnt).append("/").append(snap.areas.size()).append("）：");
+            int shown = 0;
+            for (ServerSnapshotStore.AreaRecord ar : snap.areas.values()) {
+                if (!ar.signed && ar.cardTime <= 0L) continue;
+                if (shown >= 6) {
+                    sb.append("\n  … 还有 ").append(signedCnt - shown).append(" 个站点");
+                    break;
+                }
+                sb.append("\n  - ").append(ar.areaName.isEmpty() ? ar.areaId : ar.areaName)
+                        .append("：").append(TimeRules.formatClock(ar.cardTime));
+                if (!ar.signStaffName.isEmpty()) sb.append(" ").append(ar.signStaffName);
+                shown++;
+            }
+        }
+        tv.setText(sb.toString());
+        if (snap.hasServerStart()) {
+            tv.setTextColor(UiKit.COLOR_WARN);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_WARN_SOFT, 6, UiKit.COLOR_WARN, 1));
+        } else {
+            tv.setTextColor(UiKit.COLOR_TEXT);
+            tv.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_PRIMARY_SOFT, 6, UiKit.COLOR_BORDER, 1));
+        }
+    }
 
     private static TextView buildStaffRow(Context ctx, String staffId, String staffName, String hint) {
         TextView tv = new TextView(ctx);

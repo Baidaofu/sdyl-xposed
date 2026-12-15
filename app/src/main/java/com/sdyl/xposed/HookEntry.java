@@ -55,6 +55,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         installSafe("UploadGateHook", () -> UploadGateHook.install(cl));
         installSafe("OfflineHook", () -> OfflineHook.install(cl));
         installSafe("PayloadHook", () -> PayloadHook.install(cl));
+        installSafe("ServerSnapshotStore", () -> ServerSnapshotStore.install(cl));
         installSafe("CompletedArchiveHook", () -> CompletedArchiveHook.install(cl));
         installSafe("DateCalendarFilterHook", () -> DateCalendarFilterHook.install(cl));
         installSafe("LongPressHooks", () -> LongPressHooks.install(cl));

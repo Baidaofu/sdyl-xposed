@@ -175,6 +175,23 @@ public final class StaffDirectory {
         return null;
     }
 
+    /** 按 staffId 反查人员信息（优先当前账号，再查本地离线通讯录，未命中返回 null） */
+    public static StaffInfo findById(ClassLoader cl, String staffId) {
+        if (staffId == null) return null;
+        String target = staffId.trim();
+        if (target.isEmpty() || "0".equals(target) || "null".equalsIgnoreCase(target)) return null;
+        StaffInfo self = currentAccount(cl);
+        if (target.equals(self.staffId)) {
+            return self;
+        }
+        for (StaffInfo s : allContacts(cl)) {
+            if (target.equals(s.staffId)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
     /** 按姓名 / 工号 / ID 检索本地通讯录（精确优先，其次包含匹配） */
     public static List<StaffInfo> search(ClassLoader cl, String keyword, int limit) {
         List<StaffInfo> all = allContacts(cl);

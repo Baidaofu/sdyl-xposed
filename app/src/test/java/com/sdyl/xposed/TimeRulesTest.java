@@ -72,4 +72,48 @@ public class TimeRulesTest {
         assertTrue(w2.get(0).contains("2 分钟"));
         assertTrue(w2.get(1).contains("0/1"));
     }
+
+    @Test
+    public void cappedScheduleNeverExceedsNow() {
+        long planStart = 1_797_080_400_000L; // 14:00:00
+        long planEnd = planStart + 120 * MIN; // 16:00:00
+        long now = planStart + 25 * MIN; // 14:25:00 — tight but enough for 4 points (need ~7-8 min)
+
+        for (int i = 0; i < 30; i++) {
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleCapped(planStart, planEnd, 4, now, true);
+            assertTrue("expected ok: " + res.errorMessage, res.isOk());
+            TimeRules.GeneratedSchedule s = res.schedule;
+            assertTrue("end must be <= now", s.end <= now);
+            assertTrue("start must be > planStart", s.start > planStart);
+            List<TimeRules.NamedPoint> pts = new ArrayList<>();
+            for (int k = 0; k < s.points.size(); k++) {
+                pts.add(new TimeRules.NamedPoint(s.points.get(k), "站" + (k + 1)));
+            }
+            List<String> issues = TimeRules.check(planStart, planEnd, s.start, s.end, pts);
+            assertTrue("unexpected issues: " + issues, issues.isEmpty());
+        }
+    }
+
+    @Test
+    public void cappedScheduleFailsWhenNowTooEarlyForTwoMinGaps() {
+        long planStart = 1_797_080_400_000L; // 14:00:00
+        long planEnd = planStart + 120 * MIN; // 16:00:00
+        long tooEarly = planStart + 5 * MIN; // only 5 min available, 6 points need >= 10+ min
+
+        TimeRules.ScheduleResult res = TimeRules.generateScheduleCapped(planStart, planEnd, 6, tooEarly, true);
+        assertFalse(res.isOk());
+        assertTrue(res.errorMessage.contains("过早"));
+        assertTrue(res.errorMessage.contains("2 分钟"));
+    }
+
+    @Test
+    public void cappedScheduleFailsWhenNowBeforePlanStart() {
+        long planStart = 1_797_080_400_000L;
+        long planEnd = planStart + 120 * MIN;
+        long beforeStart = planStart - 10 * MIN;
+
+        TimeRules.ScheduleResult res = TimeRules.generateScheduleCapped(planStart, planEnd, 3, beforeStart, true);
+        assertFalse(res.isOk());
+        assertTrue(res.errorMessage.contains("早于计划开始"));
+    }
 }

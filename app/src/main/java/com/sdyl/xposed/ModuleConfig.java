@@ -22,6 +22,7 @@ public final class ModuleConfig {
     private static final String KEY_FORCE_OFFLINE = "force_offline";
     private static final String KEY_SHOW_COMPLETED = "show_completed";
     private static final String KEY_NIGHT_MODE = "night_mode";
+    private static final String KEY_RANDOM_CAP_NOW = "random_cap_now";
     private static final String KEY_DEFAULT_IMEI = "default_imei";
 
     /** 夜间模式选项：0=关闭（默认），1=跟随系统，2=始终开启 */
@@ -39,6 +40,7 @@ public final class ModuleConfig {
     private static volatile boolean forceOffline = true;
     private static volatile boolean showCompleted = true;
     private static volatile int nightMode = NIGHT_MODE_OFF;
+    private static volatile boolean randomCapNow = true;
     private static volatile String defaultImei = "";
     private static volatile String whitelistRaw = "";
     private static volatile Set<String> whitelistSet = Collections.emptySet();
@@ -54,6 +56,7 @@ public final class ModuleConfig {
             forceOffline = sp.getBoolean(KEY_FORCE_OFFLINE, true);
             showCompleted = sp.getBoolean(KEY_SHOW_COMPLETED, true);
             nightMode = sp.getInt(KEY_NIGHT_MODE, NIGHT_MODE_OFF);
+            randomCapNow = sp.getBoolean(KEY_RANDOM_CAP_NOW, true);
             defaultImei = sp.getString(KEY_DEFAULT_IMEI, "");
             whitelistRaw = sp.getString(KEY_WHITELIST_RAW, "");
             whitelistSet = WhitelistRules.parse(whitelistRaw);
@@ -118,6 +121,17 @@ public final class ModuleConfig {
         if (nightMode == NIGHT_MODE_ON) return "始终开启";
         if (nightMode == NIGHT_MODE_AUTO) return "跟随系统";
         return "关闭";
+    }
+
+    public static boolean isRandomCapNow() {
+        return randomCapNow;
+    }
+
+    public static void setRandomCapNow(boolean enabled) {
+        randomCapNow = enabled;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_RANDOM_CAP_NOW, enabled).apply();
+        XLog.i("cfg", "RANDOM_CAP_NOW -> " + enabled);
     }
 
     public static String getDefaultImei() {

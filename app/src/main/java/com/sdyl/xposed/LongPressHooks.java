@@ -118,25 +118,42 @@ public final class LongPressHooks {
                     final View tvTaskState = safeViewField(ctrl, "tvTaskState");
                     final View tvTime = safeViewField(ctrl, "tvTime");
 
-                    Runnable openStartOrEnd = () -> {
+                    // 进入任务窗口时在后台静默预热服务端只读快照（断网自动静默跳过）
+                    if (ModuleConfig.isCurrentUserWhitelisted(cl)) {
+                        Object initTask = safeObjectField(ctrl, "taskDTO");
+                        if (initTask != null) {
+                            ServerSnapshotStore.fetchTaskSnapshotAsync(cl, initTask, null);
+                        }
+                    }
+
+                    // 右侧按钮：开始 → 本地开始时间；结束 → 本地结束时间
+                    bindLongClick(cl, tvStartEnd, () -> {
                         Object task = safeObjectField(ctrl, "taskDTO");
-                        if (task == null) return;
-                        Context ctx = tvStartEnd != null ? tvStartEnd.getContext()
-                                : (tvTaskState != null ? tvTaskState.getContext() : null);
+                        if (task == null || tvStartEnd == null) return;
                         String btnText = tvStartEnd instanceof TextView
                                 ? ((TextView) tvStartEnd).getText().toString() : "";
                         String stateId = PatrolBridge.idValueId(task, "taskState");
                         boolean isStart = btnText.contains("开始") || PatrolBridge.STATE_ISSUED.equals(stateId);
                         if (isStart) {
-                            PatrolDialogs.showStartTimeDialog(ctx, cl, task);
+                            PatrolDialogs.showStartTimeDialog(tvStartEnd.getContext(), cl, task);
                         } else {
-                            PatrolDialogs.showEndTimeDialog(ctx, cl, task);
+                            PatrolDialogs.showEndTimeDialog(tvStartEnd.getContext(), cl, task);
                         }
-                    };
+                    });
 
-                    bindLongClick(cl, tvStartEnd, openStartOrEnd);
-                    // 当任务已变成「已检」时原版会隐藏 tvStartEnd，长按顶部状态标签仍可调出结束时间编辑
-                    bindLongClick(cl, tvTaskState, openStartOrEnd);
+                    // 顶部状态标签：
+                    // - 待检 / 进行中 → 打开「设置本地实际开始时间」（进行中也可反复修改开始时间，绝不上传）
+                    // - 已检 → 打开「设置本地开始与结束时间」（可同时修改开始与结束时间并校验完整时间链）
+                    bindLongClick(cl, tvTaskState, () -> {
+                        Object task = safeObjectField(ctrl, "taskDTO");
+                        if (task == null || tvTaskState == null) return;
+                        String stateId = PatrolBridge.idValueId(task, "taskState");
+                        if (PatrolBridge.STATE_COMPLETED.equals(stateId)) {
+                            PatrolDialogs.showCompletedStartEndDialog(tvTaskState.getContext(), cl, task);
+                        } else {
+                            PatrolDialogs.showStartTimeDialog(tvTaskState.getContext(), cl, task);
+                        }
+                    });
 
                     // 长按计划时间行：打开整单时间总览 & 一键随机排时间
                     bindLongClick(cl, tvTime, () -> {

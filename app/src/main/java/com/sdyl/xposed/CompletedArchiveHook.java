@@ -564,6 +564,7 @@ public final class CompletedArchiveHook {
             if (data == null) return;
             Object result = XposedHelpers.callMethod(data, "getResult");
             if (!(result instanceof List)) return;
+            ServerSnapshotStore.captureServerTasks(cl, (List<?>) result);
 
             final List<Object> completed = new ArrayList<>();
             for (Object task : (List<Object>) result) {

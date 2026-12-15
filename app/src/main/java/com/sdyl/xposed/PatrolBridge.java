@@ -417,43 +417,62 @@ public final class PatrolBridge {
         }
     }
 
+    /** 读取 XJTaskDTO.executeUser.id（本地记录的开始执行人 ID） */
+    public static String readExecuteUserId(Object task) {
+        if (task == null) return "";
+        try {
+            Object exec = XposedHelpers.getObjectField(task, "executeUser");
+            if (exec != null) return str(exec, "id");
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     /**
      * 设置本地实际开始时间（严禁单独上传服务器）。
+     * 状态策略：待检 → 自动置为「进行中」；进行中 / 已检 → 保持当前状态不变。
+     * 同时更新本地 executeUser 与操作日志 log 中的「开始任务」时间与人员姓名（就地覆盖，不重复堆叠）。
      */
     public static String saveLocalStartTime(
             ClassLoader cl,
             Object task,
             long startTimeMs,
-            boolean markRunning,
-            boolean clearDelayReason
+            boolean clearDelayReason,
+            String starterStaffId,
+            String starterStaffName
     ) {
         try {
             String tableNo = str(task, "tableNo");
             Object dbTask = getTaskByTableNo(cl, tableNo);
             if (dbTask == null) dbTask = task;
 
+            StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
+            String sid = !TextUtils.isEmpty(starterStaffId) ? starterStaffId.trim() : me.staffId;
+            String sname = !TextUtils.isEmpty(starterStaffName) ? starterStaffName.trim() : me.name;
+
             XposedHelpers.setObjectField(dbTask, "actualStartTime", Long.valueOf(startTimeMs));
             if (clearDelayReason) {
                 XposedHelpers.setObjectField(dbTask, "delayedStartReason", "");
             }
-            if (markRunning) {
+
+            String curState = idValueId(dbTask, "taskState");
+            if (TextUtils.isEmpty(curState) || STATE_ISSUED.equals(curState)) {
                 Object state = XposedHelpers.newInstance(
                         cls(cl, CLS_BASE_ID_VALUE), STATE_RUNNING, "进行中");
                 XposedHelpers.setObjectField(dbTask, "taskState", state);
-                StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
-                if (!me.staffId.isEmpty()) {
-                    Object exec = XposedHelpers.newInstance(cls(cl, CLS_STRING_ID), me.staffId);
-                    XposedHelpers.setObjectField(dbTask, "executeUser", exec);
-                }
-                try {
-                    XposedHelpers.callMethod(dbTask, "setLog", startTimeMs, "开始任务");
-                } catch (Throwable ignored) {}
             }
+            if (!TextUtils.isEmpty(sid)) {
+                Object exec = XposedHelpers.newInstance(cls(cl, CLS_STRING_ID), sid);
+                XposedHelpers.setObjectField(dbTask, "executeUser", exec);
+            }
+            String nextLog = TaskLogRules.upsertLogEntry(
+                    str(dbTask, "log"), startTimeMs, sname, "开始任务", "开始任务");
+            XposedHelpers.setObjectField(dbTask, "log", nextLog);
+
             XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
             CompletedArchiveHook.syncIfArchived(cl, dbTask, getTaskAreas(cl, tableNo));
             refreshTaskHeaderAndAreas(cl);
             XLog.i("bridge", "saved local startTime=" + TimeRules.formatFull(startTimeMs)
-                    + " tableNo=" + tableNo + " markRunning=" + markRunning);
+                    + " tableNo=" + tableNo + " starter=" + sname + "(" + sid + ")");
             return "已写入本地实际开始时间（绝不上传）：" + TimeRules.formatFull(startTimeMs);
         } catch (Throwable t) {
             XLog.e("bridge", "saveLocalStartTime failed", t);
@@ -478,24 +497,28 @@ public final class PatrolBridge {
             Object dbTask = getTaskByTableNo(cl, tableNo);
             if (dbTask == null) dbTask = task;
 
+            StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
+            String sid = !TextUtils.isEmpty(staffId) ? staffId.trim() : me.staffId;
+            String sname = !TextUtils.isEmpty(staffName) ? staffName.trim() : me.name;
+
             XposedHelpers.setObjectField(dbTask, "actualEndTime", Long.valueOf(endTimeMs));
             if (clearDelayReason) {
                 XposedHelpers.setObjectField(dbTask, "delayedEndReason", "");
+            }
+            if (!TextUtils.isEmpty(sid)) {
+                XposedHelpers.setObjectField(dbTask, "completeStaff", sid);
+            }
+            if (!TextUtils.isEmpty(sname)) {
+                XposedHelpers.setObjectField(dbTask, "completeStaffName", sname);
             }
             if (markCompleted) {
                 Object state = XposedHelpers.newInstance(
                         cls(cl, CLS_BASE_ID_VALUE), STATE_COMPLETED, "已检");
                 XposedHelpers.setObjectField(dbTask, "taskState", state);
                 XposedHelpers.setBooleanField(dbTask, "isFinished", true);
-                if (!TextUtils.isEmpty(staffId)) {
-                    XposedHelpers.setObjectField(dbTask, "completeStaff", staffId);
-                }
-                if (!TextUtils.isEmpty(staffName)) {
-                    XposedHelpers.setObjectField(dbTask, "completeStaffName", staffName);
-                }
-                try {
-                    XposedHelpers.callMethod(dbTask, "setLog", endTimeMs, "结束任务");
-                } catch (Throwable ignored) {}
+                String nextLog = TaskLogRules.upsertLogEntry(
+                        str(dbTask, "log"), endTimeMs, sname, "结束任务", "结束任务");
+                XposedHelpers.setObjectField(dbTask, "log", nextLog);
             }
             XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
             CompletedArchiveHook.syncIfArchived(cl, dbTask, getTaskAreas(cl, tableNo));
@@ -506,6 +529,83 @@ public final class PatrolBridge {
         } catch (Throwable t) {
             XLog.e("bridge", "saveLocalEndTime failed", t);
             return "写入结束时间失败：" + t.getMessage();
+        }
+    }
+
+    /**
+     * 已检任务同时保存本地实际开始时间 + 实际结束时间（及开始人 / 完成人），纯本地写入。
+     */
+    public static String saveLocalStartAndEndTime(
+            ClassLoader cl,
+            Object task,
+            long startTimeMs,
+            String starterStaffId,
+            String starterStaffName,
+            boolean clearDelayStart,
+            long endTimeMs,
+            String finisherStaffId,
+            String finisherStaffName,
+            boolean clearDelayEnd
+    ) {
+        try {
+            String tableNo = str(task, "tableNo");
+            Object dbTask = getTaskByTableNo(cl, tableNo);
+            if (dbTask == null) dbTask = task;
+
+            StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
+            String sId = !TextUtils.isEmpty(starterStaffId) ? starterStaffId.trim() : me.staffId;
+            String sName = !TextUtils.isEmpty(starterStaffName) ? starterStaffName.trim() : me.name;
+            String fId = !TextUtils.isEmpty(finisherStaffId) ? finisherStaffId.trim() : me.staffId;
+            String fName = !TextUtils.isEmpty(finisherStaffName) ? finisherStaffName.trim() : me.name;
+
+            if (startTimeMs > 0L) {
+                XposedHelpers.setObjectField(dbTask, "actualStartTime", Long.valueOf(startTimeMs));
+                if (!TextUtils.isEmpty(sId)) {
+                    XposedHelpers.setObjectField(dbTask, "executeUser",
+                            XposedHelpers.newInstance(cls(cl, CLS_STRING_ID), sId));
+                }
+            }
+            if (clearDelayStart) {
+                XposedHelpers.setObjectField(dbTask, "delayedStartReason", "");
+            }
+
+            if (endTimeMs > 0L) {
+                XposedHelpers.setObjectField(dbTask, "actualEndTime", Long.valueOf(endTimeMs));
+            }
+            if (clearDelayEnd) {
+                XposedHelpers.setObjectField(dbTask, "delayedEndReason", "");
+            }
+            if (!TextUtils.isEmpty(fId)) {
+                XposedHelpers.setObjectField(dbTask, "completeStaff", fId);
+            }
+            if (!TextUtils.isEmpty(fName)) {
+                XposedHelpers.setObjectField(dbTask, "completeStaffName", fName);
+            }
+
+            Object state = XposedHelpers.newInstance(
+                    cls(cl, CLS_BASE_ID_VALUE), STATE_COMPLETED, "已检");
+            XposedHelpers.setObjectField(dbTask, "taskState", state);
+            XposedHelpers.setBooleanField(dbTask, "isFinished", true);
+
+            String log = str(dbTask, "log");
+            if (startTimeMs > 0L) {
+                log = TaskLogRules.upsertLogEntry(log, startTimeMs, sName, "开始任务", "开始任务");
+            }
+            if (endTimeMs > 0L) {
+                log = TaskLogRules.upsertLogEntry(log, endTimeMs, fName, "结束任务", "结束任务");
+            }
+            XposedHelpers.setObjectField(dbTask, "log", log);
+
+            XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
+            CompletedArchiveHook.syncIfArchived(cl, dbTask, getTaskAreas(cl, tableNo));
+            refreshTaskHeaderAndAreas(cl);
+            XLog.i("bridge", "saved local start+end tableNo=" + tableNo
+                    + " start=" + TimeRules.formatFull(startTimeMs)
+                    + " end=" + TimeRules.formatFull(endTimeMs));
+            return "已更新本地开始与结束时间";
+        } catch (Throwable t) {
+            XLog.e("bridge", "saveLocalStartAndEndTime failed", t);
+            return "写入开始与结束时间失败：" + t.getMessage();
         }
     }
 
@@ -524,7 +624,7 @@ public final class PatrolBridge {
         try {
             String tableNo = str(task, "tableNo");
             List<Object> areas = getTaskAreas(cl, tableNo);
-            saveLocalStartTime(cl, task, sched.start, true, false);
+            saveLocalStartTime(cl, task, sched.start, false, staffId, staffName);
             for (int i = 0; i < areas.size() && i < sched.points.size(); i++) {
                 Object area = areas.get(i);
                 AreaEditRequest req = new AreaEditRequest();

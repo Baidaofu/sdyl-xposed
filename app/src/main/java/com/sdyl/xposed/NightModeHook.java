@@ -63,6 +63,8 @@ public final class NightModeHook {
     public static final int COLOR_BG_ELEVATED = 0xFF252B34;
     public static final int COLOR_BG_DIVIDER = 0xFF2C333E;
     public static final int COLOR_HEADER_NIGHT = 0xFF15355E;
+    public static final int COLOR_SEARCH_BAR_NIGHT = 0xFF234672;
+    public static final int COLOR_SEARCH_BAR_STROKE = 0xFF396193;
     public static final int COLOR_TEXT_PRIMARY = 0xFFE6ECF2;
     public static final int COLOR_TEXT_SECONDARY = 0xFF98A4B3;
     public static final int COLOR_TEXT_HINT = 0xFF6E7B8B;
@@ -589,6 +591,24 @@ public final class NightModeHook {
             adaptSignatureImageView((ImageView) v);
         }
 
+        // 0.5) 首页顶部搜索框定向护眼配色（避免测量前变亮蓝或测量后融入深蓝顶栏）
+        if (isHomeSearchBox(v)) {
+            Drawable cur = v.getBackground();
+            int hash = cur == null ? 0 : System.identityHashCode(cur);
+            Object prevHash = v.getTag(KEY_DARKENED_BG_HASH);
+            if (!(prevHash instanceof Integer) || (Integer) prevHash != hash) {
+                Drawable styled = UiKit.roundedRect(
+                        v.getContext(), COLOR_SEARCH_BAR_NIGHT, 4, COLOR_SEARCH_BAR_STROKE, 1);
+                v.setBackground(styled);
+                v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(styled));
+            }
+            ((TextView) v).setTextColor(0xFFD2E1F0);
+            return;
+        }
+
+        // 0.6) Material TabLayout / CardView 定向暗化（解决用户切换等页面 TabLayout / CardView 白块）
+        adaptMaterialWidget(v);
+
         // 1) 背景暗化（跳过 ImageView 避免误伤图标/照片；保留有色小状态胶囊）
         if (!(v instanceof ImageView)) {
             Drawable bg = v.getBackground();
@@ -611,6 +631,42 @@ public final class NightModeHook {
         if (v instanceof TextView) {
             darkenTextView((TextView) v);
             adaptSignatureActionTextView((TextView) v);
+        }
+    }
+
+    private static boolean isHomeSearchBox(View v) {
+        if (!(v instanceof TextView)) return false;
+        if (!"rightBtn".equals(viewIdName(v))) return false;
+        CharSequence txt = ((TextView) v).getText();
+        return txt != null && txt.toString().contains("搜索");
+    }
+
+    private static void adaptMaterialWidget(View v) {
+        String clsName = v.getClass().getName();
+        if (clsName.endsWith(".TabLayout")) {
+            if (!Boolean.TRUE.equals(v.getTag(KEY_DARKENED_TEXT))) {
+                try {
+                    v.setBackgroundColor(COLOR_BG_SURFACE);
+                    XposedHelpers.callMethod(v, "setTabTextColors", COLOR_TEXT_SECONDARY, COLOR_TEXT_ACCENT);
+                    XposedHelpers.callMethod(v, "setSelectedTabIndicatorColor", COLOR_TEXT_ACCENT);
+                    v.setTag(KEY_DARKENED_TEXT, Boolean.TRUE);
+                    Drawable bg = v.getBackground();
+                    if (bg != null) v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(bg));
+                } catch (Throwable ignored) {}
+            }
+        } else if (clsName.endsWith(".CardView")) {
+            if (!Boolean.TRUE.equals(v.getTag(KEY_DARKENED_TEXT))) {
+                try {
+                    Object csl = XposedHelpers.callMethod(v, "getCardBackgroundColor");
+                    if (csl instanceof ColorStateList) {
+                        int orig = ((ColorStateList) csl).getDefaultColor();
+                        if (isNeutralLight(orig)) {
+                            XposedHelpers.callMethod(v, "setCardBackgroundColor", COLOR_BG_SURFACE);
+                        }
+                    }
+                    v.setTag(KEY_DARKENED_TEXT, Boolean.TRUE);
+                } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -747,6 +803,29 @@ public final class NightModeHook {
             return d;
         }
 
+        // Material Components 的 MaterialShapeDrawable（TabLayout / MaterialButton / Card 等内部白底）
+        if (d.getClass().getName().endsWith(".MaterialShapeDrawable")) {
+            try {
+                Drawable m = d.mutate();
+                Object fill = XposedHelpers.callMethod(m, "getFillColor");
+                if (fill instanceof ColorStateList) {
+                    int orig = ((ColorStateList) fill).getDefaultColor();
+                    int mapped = remapBgColor(v, orig, true);
+                    if (mapped != orig) {
+                        XposedHelpers.callMethod(m, "setFillColor", ColorStateList.valueOf(mapped));
+                    }
+                }
+                Object stroke = XposedHelpers.callMethod(m, "getStrokeColor");
+                if (stroke instanceof ColorStateList) {
+                    int sc = ((ColorStateList) stroke).getDefaultColor();
+                    if (isNeutralLight(sc)) {
+                        XposedHelpers.callMethod(m, "setStrokeColor", ColorStateList.valueOf(COLOR_BG_DIVIDER));
+                    }
+                }
+                return m;
+            } catch (Throwable ignored) {}
+        }
+
         return d;
     }
 
@@ -809,8 +888,11 @@ public final class NightModeHook {
             return color;
         }
 
-        // 2) 高亮品牌蓝顶栏（仅降亮宽大的顶栏/标题条，保留小「已检」状态胶囊与主按钮）
+        // 2) 高亮品牌蓝顶栏与浅蓝搜索框（降亮顶栏，浅蓝圆角搜索框保持独立深蓝层次避免融入顶栏）
         if (isBrandBlue(color) && !isSmallPill(v)) {
+            if (rounded && lum >= 120f) {
+                return COLOR_SEARCH_BAR_NIGHT;
+            }
             return COLOR_HEADER_NIGHT;
         }
 
@@ -887,18 +969,20 @@ public final class NightModeHook {
     private static boolean isSmallPill(View v) {
         int w = v.getWidth();
         int h = v.getHeight();
+        int screenW = v.getResources().getDisplayMetrics().widthPixels;
+        int screenH = v.getResources().getDisplayMetrics().heightPixels;
         if (w <= 0 || h <= 0) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null) {
                 if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT
-                        || lp.height == ViewGroup.LayoutParams.MATCH_PARENT) {
+                        || lp.height == ViewGroup.LayoutParams.MATCH_PARENT
+                        || (lp.width > 0 && lp.width >= screenW * 0.55f)
+                        || (lp.height > 0 && lp.height >= screenH * 0.55f)) {
                     return false;
                 }
             }
             return v instanceof TextView && !(v instanceof ViewGroup);
         }
-        int screenW = v.getResources().getDisplayMetrics().widthPixels;
-        int screenH = v.getResources().getDisplayMetrics().heightPixels;
         return w < screenW * 0.55f && h < screenH * 0.55f;
     }
 

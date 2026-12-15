@@ -578,6 +578,7 @@ public final class DateCalendarFilterHook {
             Object data = entity == null ? null : XposedHelpers.getObjectField(entity, "data");
             Object res = data == null ? null : XposedHelpers.callMethod(data, "getResult");
             if (res instanceof List) {
+                ServerSnapshotStore.captureServerTasks(cl, (List<?>) res);
                 for (Object item : (List<Object>) res) {
                     if (item == null) continue;
                     long st = PatrolBridge.longField(item, "startTime");
