@@ -132,6 +132,18 @@ public final class SettingsUiHook {
                 }));
         section.addView(UiKit.divider(act, 16));
 
+        // 4. 显示隐藏功能入口（白名单专属）
+        section.addView(nativeSwitchRow(
+                act,
+                "显示隐藏功能入口",
+                "在「更多」与「编辑首页」中显示被隐藏菜单及内置模块（如视频监控）",
+                ModuleConfig.isShowHiddenApps(),
+                checked -> {
+                    ModuleConfig.setShowHiddenApps(checked);
+                    UiKit.toast(act, checked ? "已开启：重新进入「更多」即可查看隐藏入口" : "已关闭：恢复原版菜单显示");
+                }));
+        section.addView(UiKit.divider(act, 16));
+
         // 4. 夜间模式（关闭 / 跟随系统 / 始终开启）
         final TextView[] nightValHolder = new TextView[1];
         View nightRow = nativeDetailRow(act, "夜间模式", ModuleConfig.nightModeLabel() + " ›", nightValHolder);

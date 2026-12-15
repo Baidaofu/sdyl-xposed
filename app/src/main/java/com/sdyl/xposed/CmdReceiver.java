@@ -41,6 +41,7 @@ public final class CmdReceiver extends BroadcastReceiver {
                             + " WHITELIST_COUNT=" + ModuleConfig.getWhitelistCodes().size()
                             + " SAFE_MODE=" + ModuleConfig.isSafeMode()
                             + " FORCE_OFFLINE=" + ModuleConfig.isForceOffline()
+                            + " SHOW_HIDDEN_APPS=" + ModuleConfig.isShowHiddenApps()
                             + " DEFAULT_IMEI=" + ModuleConfig.getDefaultImei();
                     break;
                 case "safe":
@@ -50,6 +51,10 @@ public final class CmdReceiver extends BroadcastReceiver {
                 case "offline":
                     ModuleConfig.setForceOffline(!"off".equalsIgnoreCase(intent.getStringExtra("value")));
                     res = "FORCE_OFFLINE=" + ModuleConfig.isForceOffline();
+                    break;
+                case "hidden":
+                    ModuleConfig.setShowHiddenApps(!"off".equalsIgnoreCase(intent.getStringExtra("value")));
+                    res = "SHOW_HIDDEN_APPS=" + ModuleConfig.isShowHiddenApps();
                     break;
                 case "tasks":
                     res = dumpTasks(cl);

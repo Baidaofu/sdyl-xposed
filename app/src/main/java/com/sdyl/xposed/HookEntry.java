@@ -52,6 +52,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
         installSafe("WhitelistEntryHook", () -> WhitelistEntryHook.install(cl));
         installSafe("NightModeHook", () -> NightModeHook.install(cl));
+        installSafe("HiddenAppsHook", () -> HiddenAppsHook.install(cl));
         installSafe("UploadGateHook", () -> UploadGateHook.install(cl));
         installSafe("OfflineHook", () -> OfflineHook.install(cl));
         installSafe("PayloadHook", () -> PayloadHook.install(cl));
