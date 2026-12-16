@@ -65,4 +65,27 @@ public class WhitelistRulesTest {
         assertFalse(WhitelistRules.isAllowed(s2, "10005908", null));
         assertTrue(WhitelistRules.isAllowed(s2, "10005909", null));
     }
+
+    @Test
+    public void eightStarsEnablesWildcardForAllAccounts() {
+        Set<String> s = WhitelistRules.parse("********");
+        assertTrue(WhitelistRules.isWildcardAll(s));
+        assertTrue(WhitelistRules.isAllowed(s, "10001746", null));
+        assertTrue(WhitelistRules.isAllowed(s, "99999999", null));
+        assertTrue(WhitelistRules.isAllowed(s, "", ""));
+
+        // Fewer or more stars must NOT trigger wildcard
+        assertFalse(WhitelistRules.isWildcardAll(WhitelistRules.parse("*******")));
+        assertFalse(WhitelistRules.isAllowed("*******", "10001746", null));
+        assertFalse(WhitelistRules.isWildcardAll(WhitelistRules.parse("*********")));
+        assertFalse(WhitelistRules.isAllowed("*********", "10001746", null));
+
+        // Removing ******** restores strict per-code matching
+        Set<String> merged = WhitelistRules.merge(WhitelistRules.parse("10001746"), "********");
+        assertTrue(WhitelistRules.isAllowed(merged, "88888888", null));
+        Set<String> removed = WhitelistRules.remove(merged, "********");
+        assertFalse(WhitelistRules.isWildcardAll(removed));
+        assertTrue(WhitelistRules.isAllowed(removed, "10001746", null));
+        assertFalse(WhitelistRules.isAllowed(removed, "88888888", null));
+    }
 }

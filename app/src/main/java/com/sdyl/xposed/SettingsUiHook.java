@@ -64,7 +64,7 @@ public final class SettingsUiHook {
         if (existing != null) {
             View wlTv = existing.findViewWithTag(TAG_WL_VALUE);
             if (wlTv instanceof TextView) {
-                ((TextView) wlTv).setText(ModuleConfig.getWhitelistCodes().size() + " 人 ›");
+                ((TextView) wlTv).setText(whitelistRightText());
             }
             View nightTv = existing.findViewWithTag(TAG_NIGHT_VALUE);
             if (nightTv instanceof TextView) {
@@ -203,12 +203,12 @@ public final class SettingsUiHook {
         View wlRow = nativeDetailRow(
                 act,
                 "功能白名单",
-                ModuleConfig.getWhitelistCodes().size() + " 人 ›",
+                whitelistRightText(),
                 wlValHolder);
         if (wlValHolder[0] != null) wlValHolder[0].setTag(TAG_WL_VALUE);
         wlRow.setOnClickListener(v -> WhitelistEntryHook.showWhitelistViewerDialog(act, cl, () -> {
             if (wlValHolder[0] != null) {
-                wlValHolder[0].setText(ModuleConfig.getWhitelistCodes().size() + " 人 ›");
+                wlValHolder[0].setText(whitelistRightText());
             }
             syncSection(act, cl);
         }));
@@ -301,6 +301,13 @@ public final class SettingsUiHook {
         row.addView(t1);
         row.addView(t2);
         return row;
+    }
+
+    private static String whitelistRightText() {
+        if (WhitelistRules.isWildcardAll(ModuleConfig.getWhitelistCodes())) {
+            return "全部账号 ›";
+        }
+        return ModuleConfig.getWhitelistCodes().size() + " 人 ›";
     }
 
     private static String imeiRightText(Context ctx, ClassLoader cl) {

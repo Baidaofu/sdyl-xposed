@@ -13,10 +13,13 @@ import java.util.Set;
  *
  * 规则：
  * 1) 严格白名单（默认拒绝）：未配置任何工号时，所有用户均不命中；
- * 2) 支持追加添加多个工号（去重、保序），分隔符兼容英文/中文逗号、分号、顿号、空格、换行；
- * 3) 工号匹配忽略前后空白与大小写；优先比对 AccountInfo.staffCode，缺失时回退 userName。
+ * 2) 全白名单通配符：白名单中包含 8 个星号（********）时，此客户端全部账号均命中；
+ * 3) 支持追加添加多个工号（去重、保序），分隔符兼容英文/中文逗号、分号、顿号、空格、换行；
+ * 4) 工号匹配忽略前后空白与大小写；优先比对 AccountInfo.staffCode，缺失时回退 userName。
  */
 public final class WhitelistRules {
+    public static final String WILDCARD_ALL = "********";
+
     private WhitelistRules() {}
 
     public static Set<String> parse(String raw) {
@@ -79,8 +82,14 @@ public final class WhitelistRules {
         return Collections.unmodifiableList(new ArrayList<>(codes));
     }
 
+    public static boolean isWildcardAll(Collection<String> whitelist) {
+        if (whitelist == null || whitelist.isEmpty()) return false;
+        return whitelist.contains(WILDCARD_ALL);
+    }
+
     public static boolean isAllowed(Set<String> whitelist, String staffCode, String fallbackUserName) {
         if (whitelist == null || whitelist.isEmpty()) return false;
+        if (isWildcardAll(whitelist)) return true;
         String primary = normalize(staffCode);
         if (!primary.isEmpty()) {
             return whitelist.contains(primary);

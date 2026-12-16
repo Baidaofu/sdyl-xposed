@@ -234,7 +234,11 @@ public final class WhitelistEntryHook {
         renderRef[0] = () -> {
             listContainer.removeAllViews();
             List<String> codes = ModuleConfig.getWhitelistList();
-            countSummary.setText("已添加 " + codes.size() + " 个工号（仅名单内用户显示功能界面并生效）");
+            if (WhitelistRules.isWildcardAll(codes)) {
+                countSummary.setText("已开启全白名单模式（********，此客户端全部账号均生效）");
+            } else {
+                countSummary.setText("已添加 " + codes.size() + " 个工号（仅名单内用户显示功能界面并生效）");
+            }
 
             if (codes.isEmpty()) {
                 TextView empty = new TextView(ctx);
@@ -250,8 +254,9 @@ public final class WhitelistEntryHook {
 
             for (int i = 0; i < codes.size(); i++) {
                 final String code = codes.get(i);
-                StaffDirectory.StaffInfo info = StaffDirectory.findByCode(cl, code);
-                boolean isCurrent = !currentCodeNorm.isEmpty() && currentCodeNorm.equals(code);
+                boolean isWildcard = WhitelistRules.WILDCARD_ALL.equals(code);
+                StaffDirectory.StaffInfo info = isWildcard ? null : StaffDirectory.findByCode(cl, code);
+                boolean isCurrent = !isWildcard && !currentCodeNorm.isEmpty() && currentCodeNorm.equals(code);
 
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -268,7 +273,9 @@ public final class WhitelistEntryHook {
                 left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 String primary;
-                if (info != null && !TextUtils.isEmpty(info.name)) {
+                if (isWildcard) {
+                    primary = "全白名单模式（********）";
+                } else if (info != null && !TextUtils.isEmpty(info.name)) {
                     primary = info.name + "（" + code + "）";
                 } else {
                     primary = code;
@@ -280,19 +287,23 @@ public final class WhitelistEntryHook {
                 tvName.setText(primary);
                 tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
                 tvName.setTypeface(Typeface.DEFAULT_BOLD);
-                tvName.setTextColor(isCurrent ? UiKit.COLOR_PRIMARY : UiKit.COLOR_TEXT);
+                tvName.setTextColor((isCurrent || isWildcard) ? UiKit.COLOR_PRIMARY : UiKit.COLOR_TEXT);
                 left.addView(tvName);
 
                 StringBuilder sub = new StringBuilder();
-                if (info != null) {
-                    if (!TextUtils.isEmpty(info.department)) sub.append(info.department);
-                    if (!TextUtils.isEmpty(info.position)) {
-                        if (sub.length() > 0) sub.append(" / ");
-                        sub.append(info.position);
+                if (isWildcard) {
+                    sub.append("此客户端所有登录账号均启用模块功能");
+                } else {
+                    if (info != null) {
+                        if (!TextUtils.isEmpty(info.department)) sub.append(info.department);
+                        if (!TextUtils.isEmpty(info.position)) {
+                            if (sub.length() > 0) sub.append(" / ");
+                            sub.append(info.position);
+                        }
                     }
-                }
-                if (sub.length() == 0) {
-                    sub.append(info != null ? ("工号 " + code) : "工号 " + code + "（本地通讯录未匹配姓名）");
+                    if (sub.length() == 0) {
+                        sub.append(info != null ? ("工号 " + code) : "工号 " + code + "（本地通讯录未匹配姓名）");
+                    }
                 }
                 TextView tvSub = new TextView(ctx);
                 tvSub.setText(sub.toString());

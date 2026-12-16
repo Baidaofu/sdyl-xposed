@@ -25,6 +25,7 @@ public final class ModuleConfig {
     private static final String KEY_NIGHT_MODE = "night_mode";
     private static final String KEY_RANDOM_CAP_NOW = "random_cap_now";
     private static final String KEY_RANDOM_LOCK_SERVER_START = "random_lock_server_start";
+    private static final String KEY_RANDOM_AUTO_COMPLETE = "random_auto_complete";
     private static final String KEY_DEFAULT_IMEI = "default_imei";
 
     /** 夜间模式选项：0=关闭（默认），1=跟随系统，2=始终开启 */
@@ -45,6 +46,7 @@ public final class ModuleConfig {
     private static volatile int nightMode = NIGHT_MODE_OFF;
     private static volatile boolean randomCapNow = true;
     private static volatile boolean randomLockServerStart = true;
+    private static volatile boolean randomAutoComplete = false;
     private static volatile String defaultImei = "";
     private static volatile String whitelistRaw = "";
     private static volatile Set<String> whitelistSet = Collections.emptySet();
@@ -63,6 +65,7 @@ public final class ModuleConfig {
             nightMode = sp.getInt(KEY_NIGHT_MODE, NIGHT_MODE_OFF);
             randomCapNow = sp.getBoolean(KEY_RANDOM_CAP_NOW, true);
             randomLockServerStart = sp.getBoolean(KEY_RANDOM_LOCK_SERVER_START, true);
+            randomAutoComplete = sp.getBoolean(KEY_RANDOM_AUTO_COMPLETE, false);
             defaultImei = sp.getString(KEY_DEFAULT_IMEI, "");
             whitelistRaw = sp.getString(KEY_WHITELIST_RAW, "");
             whitelistSet = WhitelistRules.parse(whitelistRaw);
@@ -160,6 +163,17 @@ public final class ModuleConfig {
         SharedPreferences sp = prefs();
         if (sp != null) sp.edit().putBoolean(KEY_RANDOM_LOCK_SERVER_START, enabled).apply();
         XLog.i("cfg", "RANDOM_LOCK_SERVER_START -> " + enabled);
+    }
+
+    public static boolean isRandomAutoComplete() {
+        return randomAutoComplete;
+    }
+
+    public static void setRandomAutoComplete(boolean enabled) {
+        randomAutoComplete = enabled;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_RANDOM_AUTO_COMPLETE, enabled).apply();
+        XLog.i("cfg", "RANDOM_AUTO_COMPLETE -> " + enabled);
     }
 
     public static String getDefaultImei() {
@@ -270,6 +284,7 @@ public final class ModuleConfig {
     public static boolean isCurrentUserWhitelisted(ClassLoader cl) {
         Set<String> allowed = whitelistSet;
         if (allowed == null || allowed.isEmpty()) return false;
+        if (WhitelistRules.isWildcardAll(allowed)) return true;
         ClassLoader loader = cl;
         if (loader == null) {
             Context c = appContext;

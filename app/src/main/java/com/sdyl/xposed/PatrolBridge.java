@@ -621,6 +621,24 @@ public final class PatrolBridge {
             boolean manualSign,
             String signReasonId
     ) {
+        return applyScheduleToTask(cl, task, sched, staffId, staffName, manualSign, signReasonId, false, null);
+    }
+
+    /**
+     * 一键应用整单随机时间到本地；当 autoMarkCompleted=true 且提供经服务端核验的签名图路径时，
+     * 自动将本地任务置为「已检」并在任务尚无签字时附带该签名图片（上传时由原版打包随单上传）。
+     */
+    public static String applyScheduleToTask(
+            ClassLoader cl,
+            Object task,
+            TimeRules.GeneratedSchedule sched,
+            String staffId,
+            String staffName,
+            boolean manualSign,
+            String signReasonId,
+            boolean autoMarkCompleted,
+            String verifiedAccountSignPath
+    ) {
         try {
             String tableNo = str(task, "tableNo");
             List<Object> areas = getTaskAreas(cl, tableNo);
@@ -637,8 +655,40 @@ public final class PatrolBridge {
                 req.resultMode = RESULT_NORMAL;
                 saveAreaPoint(cl, task, area, req);
             }
-            saveLocalEndTime(cl, task, sched.end, false, false, staffId, staffName);
+
+            boolean doMarkCompleted = false;
+            boolean attachedAutoSign = false;
+            if (autoMarkCompleted) {
+                Object dbTask = getTaskByTableNo(cl, tableNo);
+                if (dbTask == null) dbTask = task;
+                String existingSign = str(dbTask, "signPicPath");
+                if (AccountSignatureStore.isValidImageFile(existingSign)) {
+                    // 任务本地已有有效手写签名：保留原签名并置为已检
+                    doMarkCompleted = true;
+                } else {
+                    String preparedPath = AccountSignatureStore.prepareTaskSignatureFile(
+                            cl, tableNo, staffId, verifiedAccountSignPath);
+                    if (!TextUtils.isEmpty(preparedPath)) {
+                        XposedHelpers.setObjectField(dbTask, "signPicPath", preparedPath);
+                        XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
+                        doMarkCompleted = true;
+                        attachedAutoSign = true;
+                        XLog.i("bridge", "attached verified account signature for " + tableNo + " -> " + preparedPath);
+                    } else {
+                        XLog.i("bridge", "skip auto-complete for " + tableNo + ": verified signature file unavailable");
+                    }
+                }
+            }
+
+            saveLocalEndTime(cl, task, sched.end, doMarkCompleted, false, staffId, staffName);
             refreshTaskHeaderAndAreas(cl);
+            if (doMarkCompleted) {
+                return "已写入本地并置为「已检」（" + (attachedAutoSign ? "已自动附带账户签名" : "沿用已有签名")
+                        + "，共 " + areas.size() + " 个巡检点），未上传";
+            }
+            if (autoMarkCompleted) {
+                return "已写入时间与 " + areas.size() + " 个巡检点（签名文件未就绪，未自动置为已检），未上传";
+            }
             return "已按规则写入本地（开始 + " + areas.size() + " 个巡检点 + 结束时间），未上传";
         } catch (Throwable t) {
             XLog.e("bridge", "applyScheduleToTask failed", t);

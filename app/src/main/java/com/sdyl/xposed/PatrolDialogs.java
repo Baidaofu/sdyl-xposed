@@ -929,6 +929,11 @@ public final class PatrolDialogs {
         final TimeRules.GeneratedSchedule[] previewSched = {null};
         final boolean[] capToNow = {ModuleConfig.isRandomCapNow()};
         final boolean[] lockServerStart = {ModuleConfig.isRandomLockServerStart()};
+        final boolean[] autoComplete = {false};
+        final boolean[] signVerified = {false};
+        final String[] verifiedSignStaffId = {""};
+        final String[] verifiedSignPath = {""};
+        final int[] verifySeq = {0};
         final ServerSnapshotStore.TaskSnapshot[] latestSnap = {ServerSnapshotStore.get(tableNo)};
 
         LinearLayout body = new LinearLayout(ctx);
@@ -982,12 +987,14 @@ public final class PatrolDialogs {
 
         body.addView(UiKit.sectionLabel(ctx, "一键排时间巡检人（默认当前账号，可切换）"));
         final TextView tvStaff = buildStaffRow(ctx, staffId[0], staffName[0], null);
+        final Runnable[] refreshSignCheckRef = new Runnable[1];
         tvStaff.setOnClickListener(v -> StaffPickerDialog.show(
                 ctx, cl, target, staffId[0], staffName[0],
                 picked -> {
                     staffId[0] = picked.staffId;
                     staffName[0] = picked.name;
                     tvStaff.setText(formatStaffLabel(picked.name, picked.staffId));
+                    if (refreshSignCheckRef[0] != null) refreshSignCheckRef[0].run();
                 }));
         body.addView(tvStaff);
 
@@ -1010,6 +1017,69 @@ public final class PatrolDialogs {
                     lockServerStart[0] = checked;
                     ModuleConfig.setRandomLockServerStart(checked);
                 }));
+
+        final UiKit.SwitchCardHandle autoCompleteCard = UiKit.switchCardControllable(
+                ctx,
+                "排布后自动将任务置为「已检」",
+                "正在核验该账户的服务器签名…",
+                false,
+                checked -> {
+                    autoComplete[0] = checked;
+                    ModuleConfig.setRandomAutoComplete(checked);
+                });
+        autoCompleteCard.setEnabled(false, "正在核验该账户的服务器签名，请稍候");
+        body.addView(autoCompleteCard.root);
+
+        refreshSignCheckRef[0] = () -> {
+            final int seq = ++verifySeq[0];
+            final String targetSid = staffId[0];
+            final String targetSname = TextUtils.isEmpty(staffName[0]) ? targetSid : staffName[0];
+            signVerified[0] = false;
+            verifiedSignStaffId[0] = "";
+            verifiedSignPath[0] = "";
+            autoComplete[0] = false;
+            autoCompleteCard.setChecked(false);
+            autoCompleteCard.setEnabled(false, "正在向服务器核验「" + targetSname + "」的签名，请稍候");
+            autoCompleteCard.setSubtitle("正在核验「" + targetSname + "」的服务器签名…", UiKit.COLOR_HINT);
+
+            AccountSignatureStore.verifyForStaffAsync(cl, targetSid, res -> {
+                if (seq != verifySeq[0]) return;
+                if (res != null && res.isVerified()
+                        && SignatureRules.isAutoCompleteAllowed(true, res.staffId, staffId[0], res.localPath, true)) {
+                    signVerified[0] = true;
+                    verifiedSignStaffId[0] = res.staffId;
+                    verifiedSignPath[0] = res.localPath;
+                    boolean wantOn = ModuleConfig.isRandomAutoComplete();
+                    autoComplete[0] = wantOn;
+                    autoCompleteCard.setEnabled(true, "");
+                    autoCompleteCard.setChecked(wantOn);
+                    String srcTag = res.status == AccountSignatureStore.Status.VERIFIED_CACHED
+                            ? "（已沿用该账户已核验签名）" : "";
+                    autoCompleteCard.setSubtitle(
+                            "已确认「" + targetSname + "」有服务器签名" + srcTag + "，上传时自动使用该签名",
+                            UiKit.COLOR_SUCCESS);
+                } else if (res != null && res.status == AccountSignatureStore.Status.NO_SIGNATURE) {
+                    signVerified[0] = false;
+                    autoComplete[0] = false;
+                    autoCompleteCard.setChecked(false);
+                    autoCompleteCard.setEnabled(false,
+                            "「" + targetSname + "」尚未设置服务器签名，请先在「我的 → 设置 → 签名设置」配置或手动结束签字");
+                    autoCompleteCard.setSubtitle(
+                            "「" + targetSname + "」无服务器签名，无法开启（需手动结束签字）",
+                            UiKit.COLOR_DANGER);
+                } else {
+                    signVerified[0] = false;
+                    autoComplete[0] = false;
+                    autoCompleteCard.setChecked(false);
+                    autoCompleteCard.setEnabled(false,
+                            "当前无法联网核验「" + targetSname + "」的服务器签名，暂不可开启");
+                    autoCompleteCard.setSubtitle(
+                            "未联网且无「" + targetSname + "」已核验签名缓存，无法开启",
+                            UiKit.COLOR_WARN);
+                }
+            });
+        };
+        refreshSignCheckRef[0].run();
 
         TextView btnGen = UiKit.pillButton(ctx, "🎲 随机生成一组合理时间（预览）", false, UiKit.COLOR_PRIMARY);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
@@ -1077,8 +1147,16 @@ public final class PatrolDialogs {
                         UiKit.toast(ctx, "请先生成一组通过校验的随机时间方案");
                         return;
                     }
+                    boolean canAutoComplete = autoComplete[0]
+                            && SignatureRules.isAutoCompleteAllowed(
+                                    signVerified[0],
+                                    verifiedSignStaffId[0],
+                                    staffId[0],
+                                    verifiedSignPath[0],
+                                    AccountSignatureStore.isValidImageFile(verifiedSignPath[0]));
                     String msg = PatrolBridge.applyScheduleToTask(
-                            cl, target, previewSched[0], staffId[0], staffName[0], false, null);
+                            cl, target, previewSched[0], staffId[0], staffName[0],
+                            false, null, canAutoComplete, canAutoComplete ? verifiedSignPath[0] : null);
                     if (holder[0] != null) holder[0].dismiss();
                     UiKit.toast(ctx, msg);
                 },

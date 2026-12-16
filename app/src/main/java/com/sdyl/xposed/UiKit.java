@@ -439,6 +439,132 @@ public final class UiKit {
     }
 
     /**
+     * 可动态启禁、更新文案与选中状态的原版风格开关卡片。
+     */
+    public static final class SwitchCardHandle {
+        public final LinearLayout root;
+        private final LinearLayout row;
+        private final TextView subtitleView;
+        private final View switchView;
+        private final boolean[] enabledHolder = {true};
+        private final boolean[] programmaticHolder = {false};
+        private final String[] disabledHintHolder = {""};
+
+        SwitchCardHandle(LinearLayout root, LinearLayout row, TextView subtitleView, View switchView) {
+            this.root = root;
+            this.row = row;
+            this.subtitleView = subtitleView;
+            this.switchView = switchView;
+        }
+
+        public void setSubtitle(String text, int color) {
+            if (subtitleView != null) {
+                subtitleView.setText(text == null ? "" : text);
+                subtitleView.setTextColor(color);
+            }
+        }
+
+        public void setChecked(boolean checked) {
+            programmaticHolder[0] = true;
+            try {
+                if (switchView instanceof Switch) {
+                    ((Switch) switchView).setChecked(checked);
+                } else {
+                    XposedHelpers.callMethod(switchView, "setChecked", checked);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                programmaticHolder[0] = false;
+            }
+        }
+
+        public void setEnabled(boolean enabled, String disabledHint) {
+            enabledHolder[0] = enabled;
+            disabledHintHolder[0] = disabledHint == null ? "" : disabledHint;
+            row.setAlpha(enabled ? 1.0f : 0.55f);
+            switchView.setEnabled(enabled);
+            switchView.setClickable(enabled);
+            switchView.setFocusable(enabled);
+            try {
+                XposedHelpers.callMethod(switchView, "setEnableEffect", enabled);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public static SwitchCardHandle switchCardControllable(
+            final Context ctx,
+            String title,
+            String subtitle,
+            boolean initialChecked,
+            final OnChecked onChecked
+    ) {
+        syncHostColors(ctx);
+        LinearLayout container = new LinearLayout(ctx);
+        container.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(ctx, 8);
+        container.setLayoutParams(clp);
+        container.setBackground(roundedRect(ctx, COLOR_SURFACE, 6, COLOR_BORDER, 1));
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
+
+        LinearLayout texts = new LinearLayout(ctx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView t1 = new TextView(ctx);
+        t1.setText(title);
+        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        t1.setTextColor(COLOR_TEXT);
+        texts.addView(t1);
+
+        TextView t2 = new TextView(ctx);
+        t2.setText(subtitle == null ? "" : subtitle);
+        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t2.setTextColor(COLOR_HINT);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(ctx, 2);
+        t2.setLayoutParams(lp);
+        texts.addView(t2);
+
+        final SwitchCardHandle[] handleRef = new SwitchCardHandle[1];
+        final View sw = createNativeSwitch(ctx, initialChecked, checked -> {
+            SwitchCardHandle h = handleRef[0];
+            if (h == null || h.programmaticHolder[0]) return;
+            if (!h.enabledHolder[0]) {
+                h.setChecked(false);
+                if (!TextUtils.isEmpty(h.disabledHintHolder[0])) {
+                    toast(ctx, h.disabledHintHolder[0]);
+                }
+                return;
+            }
+            if (onChecked != null) onChecked.onChanged(checked);
+        });
+        SwitchCardHandle handle = new SwitchCardHandle(container, row, t2, sw);
+        handleRef[0] = handle;
+
+        row.setOnClickListener(v -> {
+            if (!handle.enabledHolder[0]) {
+                if (!TextUtils.isEmpty(handle.disabledHintHolder[0])) {
+                    toast(ctx, handle.disabledHintHolder[0]);
+                }
+                return;
+            }
+            toggleSwitchView(sw);
+        });
+
+        row.addView(texts);
+        row.addView(sw);
+        container.addView(row);
+        return handle;
+    }
+
+    /**
      * 可点击的时间选择控件：单行显示 yyyy-MM-dd HH:mm:ss + 「选择」「现在」按钮，点整行弹六列滚轮。
      */
     public static final class DateTimeControl {
