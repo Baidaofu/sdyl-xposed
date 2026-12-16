@@ -929,6 +929,7 @@ public final class PatrolDialogs {
         final TimeRules.GeneratedSchedule[] previewSched = {null};
         final boolean[] capToNow = {ModuleConfig.isRandomCapNow()};
         final boolean[] lockServerStart = {ModuleConfig.isRandomLockServerStart()};
+        final boolean[] useMinRandomStart = {false};
         final boolean[] autoComplete = {false};
         final boolean[] signVerified = {false};
         final String[] verifiedSignStaffId = {""};
@@ -1018,6 +1019,29 @@ public final class PatrolDialogs {
                     ModuleConfig.setRandomLockServerStart(checked);
                 }));
 
+        // 随机起始时间下限（默认关闭；开启后展开六列滚轮，优先预填同班次上一次结束时间）
+        long lastEnd = ModuleConfig.getLastAppliedEndMs();
+        long initMinStart = (lastEnd > planStart && lastEnd < planEnd)
+                ? lastEnd
+                : TimeRules.suggestStartTime(0L, planStart, planEnd, System.currentTimeMillis());
+        final LinearLayout minStartBox = new LinearLayout(ctx);
+        minStartBox.setOrientation(LinearLayout.VERTICAL);
+        minStartBox.setVisibility(View.GONE);
+        minStartBox.addView(UiKit.sectionLabel(ctx, "随机起始时间（所有随机时间点排布在此之后）"));
+        final UiKit.DateTimeControl minStartControl = new UiKit.DateTimeControl(ctx, initMinStart, null);
+        minStartBox.addView(minStartControl.root);
+
+        body.addView(UiKit.switchCard(
+                ctx,
+                "限制随机起始时间",
+                "指定时间下限，避免与前序已完成任务时间重叠",
+                false,
+                checked -> {
+                    useMinRandomStart[0] = checked;
+                    minStartBox.setVisibility(checked ? View.VISIBLE : View.GONE);
+                }));
+        body.addView(minStartBox);
+
         final UiKit.SwitchCardHandle autoCompleteCard = UiKit.switchCardControllable(
                 ctx,
                 "排布后自动将任务置为「已检」",
@@ -1092,8 +1116,9 @@ public final class PatrolDialogs {
                     latestSnap[0] != null ? latestSnap[0] : ServerSnapshotStore.get(tableNo);
             long serverStartMs = (curSnap != null && curSnap.hasServerStart()) ? curSnap.actualStartTime : 0L;
             long fixedStartMs = lockServerStart[0] ? serverStartMs : 0L;
+            long minStartMs = useMinRandomStart[0] ? minStartControl.getMillis() : 0L;
             TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
-                    planStart, planEnd, areas.size(), nowMs, capToNow[0], fixedStartMs);
+                    planStart, planEnd, areas.size(), nowMs, capToNow[0], fixedStartMs, minStartMs);
             if (!res.isOk()) {
                 previewSched[0] = null;
                 styleErrorPreview.run();
@@ -1103,6 +1128,9 @@ public final class PatrolDialogs {
                         .append(" ~ ").append(TimeRules.formatShort(planEnd));
                 if (fixedStartMs > 0L) {
                     errSb.append("\n• 服务器开始：").append(TimeRules.formatFull(fixedStartMs));
+                }
+                if (minStartMs > 0L) {
+                    errSb.append("\n• 随机起始下限：").append(TimeRules.formatFull(minStartMs));
                 }
                 errSb.append("\n• 当前时间：").append(TimeRules.formatFull(nowMs))
                         .append("\n• 巡检点数：").append(areas.size()).append(" 个（每相邻两点间隔需 ≥ 2 分钟）");
@@ -1117,6 +1145,7 @@ public final class PatrolDialogs {
             styleNormalPreview.run();
             StringBuilder sb = new StringBuilder("【待写入预览");
             if (fixedStartMs > 0L) sb.append(" · 跟随服务器开始");
+            if (minStartMs > 0L) sb.append(" · > ").append(TimeRules.formatClock(minStartMs));
             if (capToNow[0]) sb.append(" · ≤ 当前时间");
             sb.append(" · 刷卡签到 · 全部正常】\n");
             sb.append("开始：").append(TimeRules.formatFull(sched.start)).append("\n");

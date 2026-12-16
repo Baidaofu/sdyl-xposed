@@ -208,4 +208,99 @@ public class TimeRulesTest {
         assertTrue(res.schedule.points.isEmpty());
         assertTrue(res.schedule.end > serverStart && res.schedule.end <= now);
     }
+
+    @Test
+    public void minRandomStartWithoutServerStartPlacesStartAndPointsAfter() {
+        long planStart = 1_797_080_400_000L; // 14:00:00
+        long planEnd = planStart + 120 * MIN; // 16:00:00
+        long minStart = planStart + 90 * MIN; // 15:30:00 (after Task A ended)
+        long now = planStart + 110 * MIN; // 15:50:00
+
+        for (int i = 0; i < 30; i++) {
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
+                    planStart, planEnd, 4, now, true, 0L, minStart);
+            assertTrue("expected ok: " + res.errorMessage, res.isOk());
+            TimeRules.GeneratedSchedule s = res.schedule;
+            assertTrue("start must be > minStart", s.start > minStart);
+            assertTrue("first point must be > start", s.points.get(0) > s.start);
+            assertTrue("end must be <= now", s.end <= now);
+
+            List<TimeRules.NamedPoint> pts = new ArrayList<>();
+            for (int k = 0; k < s.points.size(); k++) {
+                pts.add(new TimeRules.NamedPoint(s.points.get(k), "站" + (k + 1)));
+            }
+            List<String> issues = TimeRules.check(planStart, planEnd, s.start, s.end, pts);
+            assertTrue("unexpected issues: " + issues, issues.isEmpty());
+        }
+    }
+
+    @Test
+    public void minRandomStartCoexistsWithServerStartAndCapToNow() {
+        long planStart = 1_797_080_400_000L; // 14:00:00
+        long planEnd = planStart + 120 * MIN; // 16:00:00
+        long serverStart = planStart + 10 * MIN + 5_000L; // 14:10:05 (Task B started earlier on server)
+        long minStart = planStart + 90 * MIN; // 15:30:00 (Task A finished at 15:30)
+        long now = planStart + 105 * MIN; // 15:45:00 (15 min window for 4 points)
+
+        for (int i = 0; i < 30; i++) {
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
+                    planStart, planEnd, 4, now, true, serverStart, minStart);
+            assertTrue("expected ok: " + res.errorMessage, res.isOk());
+            TimeRules.GeneratedSchedule s = res.schedule;
+            assertEquals("start must stay equal to serverStart", serverStart, s.start);
+            assertTrue("first point must be > minStart", s.points.get(0) > minStart);
+            assertTrue("first point must be > serverStart", s.points.get(0) > serverStart);
+            assertTrue("end must be <= now", s.end <= now);
+
+            List<TimeRules.NamedPoint> pts = new ArrayList<>();
+            for (int k = 0; k < s.points.size(); k++) {
+                pts.add(new TimeRules.NamedPoint(s.points.get(k), "站" + (k + 1)));
+            }
+            List<String> issues = TimeRules.check(planStart, planEnd, s.start, s.end, pts);
+            assertTrue("unexpected issues: " + issues, issues.isEmpty());
+        }
+    }
+
+    @Test
+    public void serverStartLaterThanMinRandomStartStillBoundsPointsAfterServerStart() {
+        long planStart = 1_797_080_400_000L;
+        long planEnd = planStart + 120 * MIN;
+        long minStart = planStart + 30 * MIN;
+        long serverStart = planStart + 50 * MIN;
+        long now = planStart + 90 * MIN;
+
+        for (int i = 0; i < 20; i++) {
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
+                    planStart, planEnd, 3, now, true, serverStart, minStart);
+            assertTrue("expected ok: " + res.errorMessage, res.isOk());
+            assertEquals(serverStart, res.schedule.start);
+            assertTrue(res.schedule.points.get(0) > serverStart);
+            assertTrue(res.schedule.end <= now);
+        }
+    }
+
+    @Test
+    public void minRandomStartFailsWhenTooCloseToNowOrPastPlanEnd() {
+        long planStart = 1_797_080_400_000L;
+        long planEnd = planStart + 120 * MIN;
+        long serverStart = planStart + 10 * MIN;
+
+        // Past plan end
+        TimeRules.ScheduleResult r1 = TimeRules.generateScheduleConstrained(
+                planStart, planEnd, 3, 0L, false, serverStart, planEnd + MIN);
+        assertFalse(r1.isOk());
+        assertTrue(r1.errorMessage.contains("计划结束"));
+
+        // Now before minStart
+        TimeRules.ScheduleResult r2 = TimeRules.generateScheduleConstrained(
+                planStart, planEnd, 3, planStart + 80 * MIN, true, serverStart, planStart + 90 * MIN);
+        assertFalse(r2.isOk());
+        assertTrue(r2.errorMessage.contains("不晚于设置的随机起始"));
+
+        // Window between minStart and now too short for 5 points (>= 2 min gaps)
+        TimeRules.ScheduleResult r3 = TimeRules.generateScheduleConstrained(
+                planStart, planEnd, 5, planStart + 94 * MIN, true, serverStart, planStart + 90 * MIN);
+        assertFalse(r3.isOk());
+        assertTrue(r3.errorMessage.contains("2 分钟"));
+    }
 }

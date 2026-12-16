@@ -335,10 +335,7 @@ public final class TimeRules {
     }
 
     /**
-     * 支持双约束共存的智能排布：
-     * 1) fixedStartMs > 0 时，实际开始时间固定等于 fixedStartMs，且后续巡检点与结束时间均严格在其之后；
-     * 2) capToNow=true 时，实际结束上限截断为 min(planEnd, nowMs)，自适应压缩边界留白；
-     * 若可用时间不足以按每点间隔 ≥ 2 分钟排布，返回带具体原因的失败结果供预览框标红。
+     * 支持双约束共存的智能排布（兼容旧签名）。
      */
     public static ScheduleResult generateScheduleConstrained(
             long planStart,
@@ -348,13 +345,46 @@ public final class TimeRules {
             boolean capToNow,
             long fixedStartMs
     ) {
+        return generateScheduleConstrained(planStart, planEnd, count, nowMs, capToNow, fixedStartMs, 0L);
+    }
+
+    /**
+     * 支持三约束共存的智能排布：
+     * 1) fixedStartMs > 0 时，实际开始时间固定等于 fixedStartMs（服务器已有开始时间不可覆盖）；
+     * 2) minRandomStartMs > 0 时：
+     *    - 若 fixedStartMs > 0：开始时间保持 fixedStartMs，所有巡检点与结束时间严格晚于 max(fixedStartMs, minRandomStartMs, planStart)；
+     *    - 若 fixedStartMs <= 0：随机开始时间、巡检点与结束时间均严格晚于 max(planStart, minRandomStartMs)；
+     * 3) capToNow=true 时，实际结束上限截断为 min(planEnd, nowMs)，自适应压缩边界留白；
+     * 若可用时间不足以按每点间隔 ≥ 2 分钟排布，返回带具体原因的失败结果供预览框标红。
+     */
+    public static ScheduleResult generateScheduleConstrained(
+            long planStart,
+            long planEnd,
+            int count,
+            long nowMs,
+            boolean capToNow,
+            long fixedStartMs,
+            long minRandomStartMs
+    ) {
         if (planStart <= 0L || planEnd <= planStart || count < 0) {
             return ScheduleResult.fail("任务计划时间无效，无法随机排布");
         }
 
         boolean hasFixedStart = fixedStartMs > 0L;
+        boolean hasMinStart = minRandomStartMs > 0L;
         boolean cappedByNow = capToNow && nowMs > 0L && nowMs < planEnd;
         long effectiveEnd = cappedByNow ? nowMs : planEnd;
+
+        if (hasMinStart && minRandomStartMs >= planEnd) {
+            return ScheduleResult.fail(
+                    "设置的随机起始时间（" + formatShort(minRandomStartMs) + "）已晚于或等于计划结束（"
+                            + formatShort(planEnd) + "），无法在其之后排布");
+        }
+        if (hasMinStart && cappedByNow && effectiveEnd <= minRandomStartMs) {
+            return ScheduleResult.fail(
+                    "当前系统时间（" + formatShort(nowMs) + "）不晚于设置的随机起始时间（"
+                            + formatShort(minRandomStartMs) + "），无法在两者之间排布");
+        }
 
         if (hasFixedStart) {
             if (fixedStartMs >= planEnd) {
@@ -375,52 +405,73 @@ public final class TimeRules {
 
         Random random = new Random();
         if (hasFixedStart) {
-            return generateWithFixedStart(planStart, planEnd, count, nowMs, cappedByNow, effectiveEnd, fixedStartMs, random);
+            return generateWithFixedStart(
+                    planStart, planEnd, count, nowMs, cappedByNow, effectiveEnd,
+                    fixedStartMs, minRandomStartMs, random);
         }
 
-        long window = effectiveEnd - planStart;
+        boolean floorByMinStart = hasMinStart && minRandomStartMs > planStart;
+        long effectiveStart = floorByMinStart ? minRandomStartMs : planStart;
+        boolean tightMode = cappedByNow || floorByMinStart;
+        long window = effectiveEnd - effectiveStart;
 
         if (count == 0) {
             long startInset = Math.min(MIN_BOUNDARY_INSET, Math.max(15_000L, window / 10));
-            long endInset = cappedByNow ? Math.min(30_000L, window / 10) : Math.max(MIN_BOUNDARY_INSET, window / 10);
-            if (window <= startInset + endInset + 30_000L) {
+            long endInset = tightMode ? Math.min(30_000L, window / 10) : Math.max(MIN_BOUNDARY_INSET, window / 10);
+            if (window <= startInset + endInset + 30_000L && tightMode) {
+                startInset = Math.min(10_000L, Math.max(5_000L, window / 6));
+                endInset = Math.min(5_000L, Math.max(2_000L, window / 8));
+            }
+            if (window <= startInset + endInset + 10_000L) {
                 return ScheduleResult.fail("可用时间过短，无法排布合理的开始与结束时间");
             }
-            long start = planStart + startInset;
-            long end = Math.min(effectiveEnd - endInset, planStart + window * SPAN_PERCENT_MAX / 100);
+            long start = effectiveStart + startInset;
+            long end = Math.min(effectiveEnd - endInset, effectiveStart + window * SPAN_PERCENT_MAX / 100);
             if (end <= start) end = effectiveEnd - endInset;
             if (end <= start) return ScheduleResult.fail("可用时间过短，无法排布合理的开始与结束时间");
             return ScheduleResult.ok(new GeneratedSchedule(start, Collections.<Long>emptyList(), end));
         }
 
-        // 先尝试宽松留白（1 分钟起止边距），若被当前时间截断后窗口较紧，再自适应收缩到 20~30 秒边距
+        // 先尝试宽松留白（1 分钟起止边距），若受当前时间或起始下限收紧，再自适应收缩到 20 秒边距
         long fullEdge = GENERATE_EDGE;
         long tightEdge = 20_000L;
-        long startInset = cappedByNow
+        long startInset = tightMode
                 ? Math.min(Math.max(30_000L, window / 12), Math.max(MIN_BOUNDARY_INSET, (planEnd - planStart) / 10))
                 : Math.max(MIN_BOUNDARY_INSET, window / 10);
-        long endInset = cappedByNow
+        long endInset = tightMode
                 ? Math.min(30_000L, Math.max(10_000L, window / 20))
                 : Math.max(MIN_BOUNDARY_INSET, window / 10);
 
         long edge = fullEdge;
         long need = edge * 2 + MIN_GAP_MILLIS * (count - 1);
-        long usableStart = planStart + startInset;
+        long usableStart = effectiveStart + startInset;
         long usableEnd = effectiveEnd - endInset;
 
-        if (usableEnd - usableStart < need && cappedByNow) {
-            // 紧缩边距但仍严格保证：planStart < start < p1 < ... < pn < end <= nowMs 且点间隔 >= 2 分钟
+        if (usableEnd - usableStart < need && tightMode) {
+            // 紧缩边距但仍严格保证：effectiveStart < start < p1 < ... < pn < end <= effectiveEnd 且点间隔 >= 2 分钟
             edge = tightEdge;
             startInset = 15_000L;
             endInset = 5_000L;
             need = edge * 2 + MIN_GAP_MILLIS * (count - 1);
-            usableStart = planStart + startInset;
+            usableStart = effectiveStart + startInset;
             usableEnd = effectiveEnd - endInset;
         }
 
         if (usableEnd - usableStart < need) {
             long availMin = Math.max(0L, window / 60_000L);
             long reqMin = (long) Math.ceil((need + startInset + endInset) / 60_000.0);
+            if (floorByMinStart && cappedByNow) {
+                return ScheduleResult.fail(
+                        "设置的随机起始（" + formatClock(minRandomStartMs) + "）距当前时间（" + formatClock(nowMs)
+                                + "）仅 " + availMin + " 分钟，无法按 ≥ 2 分钟间隔排布 " + count
+                                + " 个巡检点（至少需要约 " + reqMin + " 分钟）");
+            }
+            if (floorByMinStart) {
+                return ScheduleResult.fail(
+                        "设置的随机起始（" + formatClock(minRandomStartMs) + "）距计划结束（" + formatClock(planEnd)
+                                + "）仅 " + availMin + " 分钟，无法按 ≥ 2 分钟间隔排布 " + count
+                                + " 个巡检点（至少需要约 " + reqMin + " 分钟）");
+            }
             if (cappedByNow) {
                 return ScheduleResult.fail(
                         "当前时间过早（" + formatClock(nowMs) + "），距计划开始仅 " + availMin
@@ -435,8 +486,7 @@ public final class TimeRules {
         long usableSpan = usableEnd - usableStart;
         long minSpan = Math.max(need, usableSpan * SPAN_PERCENT_MIN / 100);
         long maxSpan = Math.min(usableSpan, Math.max(need, usableSpan * SPAN_PERCENT_MAX / 100));
-        if (cappedByNow && usableSpan < need * 2) {
-            // 窗口较紧时允许覆盖更大比例的可用时间段，提高排布自然度与成功率
+        if (tightMode && usableSpan < need * 2) {
             minSpan = need;
             maxSpan = usableSpan;
         }
@@ -467,13 +517,16 @@ public final class TimeRules {
             boolean cappedByNow,
             long effectiveEnd,
             long fixedStartMs,
+            long minRandomStartMs,
             Random random
     ) {
-        // 后续巡检点与结束时间既严格晚于服务器开始时间，也严格晚于计划开始时间
-        long floor = Math.max(fixedStartMs, planStart);
+        // 开始时间固定等于 fixedStartMs；后续巡检点与结束时间严格晚于服务器开始、计划开始、以及设置的随机起始时间
+        long baseFloor = Math.max(fixedStartMs, planStart);
+        boolean floorByMinStart = minRandomStartMs > baseFloor;
+        long floor = floorByMinStart ? minRandomStartMs : baseFloor;
         if (effectiveEnd <= floor) {
             return ScheduleResult.fail(
-                    "当前系统时间（" + formatShort(nowMs) + "）早于可用起始时间（" + formatShort(floor)
+                    "当前系统时间（" + formatShort(nowMs) + "）不晚于可用起始时间（" + formatShort(floor)
                             + "），无法在其之后排布");
         }
         long window = effectiveEnd - floor;
@@ -486,7 +539,7 @@ public final class TimeRules {
             long maxEnd = effectiveEnd - endInset;
             long minEnd = floor + Math.min(Math.max(15_000L, window * SPAN_PERCENT_MIN / 100), Math.max(15_000L, maxEnd - floor));
             if (maxEnd <= floor + 5_000L) {
-                return ScheduleResult.fail("服务器开始时间之后可用时间过短，无法排布结束时间");
+                return ScheduleResult.fail("可用起始时间之后剩余时间过短，无法排布结束时间");
             }
             if (minEnd > maxEnd) minEnd = floor + 5_000L;
             long end = randomBetween(random, minEnd, maxEnd);
@@ -495,7 +548,7 @@ public final class TimeRules {
 
         long fullEdge = GENERATE_EDGE;
         long tightEdge = 20_000L;
-        long endInset = cappedByNow
+        long endInset = (cappedByNow || floorByMinStart)
                 ? Math.min(30_000L, Math.max(10_000L, window / 20))
                 : Math.max(MIN_BOUNDARY_INSET, window / 10);
 
@@ -513,14 +566,17 @@ public final class TimeRules {
         if (usableEnd - floor < need) {
             long availMin = Math.max(0L, window / 60_000L);
             long reqMin = (long) Math.ceil((need + endInset) / 60_000.0);
+            String startLabel = floorByMinStart
+                    ? "设置的随机起始（" + formatClock(minRandomStartMs) + "）"
+                    : "服务器开始（" + formatClock(fixedStartMs) + "）";
             if (cappedByNow) {
                 return ScheduleResult.fail(
-                        "服务器开始（" + formatClock(fixedStartMs) + "）距当前时间（" + formatClock(nowMs)
+                        startLabel + "距当前时间（" + formatClock(nowMs)
                                 + "）仅 " + availMin + " 分钟，无法按 ≥ 2 分钟间隔排布 " + count
                                 + " 个巡检点（至少需要约 " + reqMin + " 分钟）");
             }
             return ScheduleResult.fail(
-                    "服务器开始（" + formatClock(fixedStartMs) + "）距计划结束（" + formatClock(planEnd)
+                    startLabel + "距计划结束（" + formatClock(planEnd)
                             + "）仅 " + availMin + " 分钟，无法按 ≥ 2 分钟间隔排布 " + count
                             + " 个巡检点（至少需要约 " + reqMin + " 分钟）");
         }

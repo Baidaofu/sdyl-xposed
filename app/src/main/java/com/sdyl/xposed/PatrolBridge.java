@@ -521,6 +521,7 @@ public final class PatrolBridge {
                 XposedHelpers.setObjectField(dbTask, "log", nextLog);
             }
             XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
+            ModuleConfig.setLastAppliedEndMs(endTimeMs);
             CompletedArchiveHook.syncIfArchived(cl, dbTask, getTaskAreas(cl, tableNo));
             refreshTaskHeaderAndAreas(cl);
             XLog.i("bridge", "saved local endTime=" + TimeRules.formatFull(endTimeMs)
@@ -597,6 +598,7 @@ public final class PatrolBridge {
             XposedHelpers.setObjectField(dbTask, "log", log);
 
             XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
+            if (endTimeMs > 0L) ModuleConfig.setLastAppliedEndMs(endTimeMs);
             CompletedArchiveHook.syncIfArchived(cl, dbTask, getTaskAreas(cl, tableNo));
             refreshTaskHeaderAndAreas(cl);
             XLog.i("bridge", "saved local start+end tableNo=" + tableNo

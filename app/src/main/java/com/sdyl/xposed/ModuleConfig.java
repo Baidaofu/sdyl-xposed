@@ -26,6 +26,7 @@ public final class ModuleConfig {
     private static final String KEY_RANDOM_CAP_NOW = "random_cap_now";
     private static final String KEY_RANDOM_LOCK_SERVER_START = "random_lock_server_start";
     private static final String KEY_RANDOM_AUTO_COMPLETE = "random_auto_complete";
+    private static final String KEY_LAST_APPLIED_END_MS = "last_applied_end_ms";
     private static final String KEY_DEFAULT_IMEI = "default_imei";
 
     /** 夜间模式选项：0=关闭（默认），1=跟随系统，2=始终开启 */
@@ -47,6 +48,7 @@ public final class ModuleConfig {
     private static volatile boolean randomCapNow = true;
     private static volatile boolean randomLockServerStart = true;
     private static volatile boolean randomAutoComplete = false;
+    private static volatile long lastAppliedEndMs = 0L;
     private static volatile String defaultImei = "";
     private static volatile String whitelistRaw = "";
     private static volatile Set<String> whitelistSet = Collections.emptySet();
@@ -66,6 +68,7 @@ public final class ModuleConfig {
             randomCapNow = sp.getBoolean(KEY_RANDOM_CAP_NOW, true);
             randomLockServerStart = sp.getBoolean(KEY_RANDOM_LOCK_SERVER_START, true);
             randomAutoComplete = sp.getBoolean(KEY_RANDOM_AUTO_COMPLETE, false);
+            lastAppliedEndMs = sp.getLong(KEY_LAST_APPLIED_END_MS, 0L);
             defaultImei = sp.getString(KEY_DEFAULT_IMEI, "");
             whitelistRaw = sp.getString(KEY_WHITELIST_RAW, "");
             whitelistSet = WhitelistRules.parse(whitelistRaw);
@@ -174,6 +177,17 @@ public final class ModuleConfig {
         SharedPreferences sp = prefs();
         if (sp != null) sp.edit().putBoolean(KEY_RANDOM_AUTO_COMPLETE, enabled).apply();
         XLog.i("cfg", "RANDOM_AUTO_COMPLETE -> " + enabled);
+    }
+
+    public static long getLastAppliedEndMs() {
+        return lastAppliedEndMs;
+    }
+
+    public static void setLastAppliedEndMs(long millis) {
+        if (millis <= 0L) return;
+        lastAppliedEndMs = millis;
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putLong(KEY_LAST_APPLIED_END_MS, millis).apply();
     }
 
     public static String getDefaultImei() {
