@@ -986,6 +986,68 @@ public final class PatrolDialogs {
         };
         showCurrent.run();
 
+        final UiKit.DateTimeControl[] minStartControlRef = new UiKit.DateTimeControl[1];
+
+        TextView btnGen = UiKit.pillButton(ctx, "🎲 随机生成一组合理时间（预览）", false, UiKit.COLOR_PRIMARY);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp.topMargin = UiKit.dp(ctx, 10);
+        glp.bottomMargin = UiKit.dp(ctx, 4);
+        btnGen.setLayoutParams(glp);
+        btnGen.setOnClickListener(v -> {
+            long nowMs = System.currentTimeMillis();
+            ServerSnapshotStore.TaskSnapshot curSnap =
+                    latestSnap[0] != null ? latestSnap[0] : ServerSnapshotStore.get(tableNo);
+            long serverStartMs = (curSnap != null && curSnap.hasServerStart()) ? curSnap.actualStartTime : 0L;
+            long fixedStartMs = lockServerStart[0] ? serverStartMs : 0L;
+            long minStartMs = (useMinRandomStart[0] && minStartControlRef[0] != null)
+                    ? minStartControlRef[0].getMillis() : 0L;
+            TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
+                    planStart, planEnd, areas.size(), nowMs, capToNow[0], fixedStartMs, minStartMs);
+            if (!res.isOk()) {
+                previewSched[0] = null;
+                styleErrorPreview.run();
+                StringBuilder errSb = new StringBuilder();
+                errSb.append("⚠ 无法生成合理随机时间\n").append(res.errorMessage)
+                        .append("\n\n• 计划窗口：").append(TimeRules.formatShort(planStart))
+                        .append(" ~ ").append(TimeRules.formatShort(planEnd));
+                if (fixedStartMs > 0L) {
+                    errSb.append("\n• 服务器开始：").append(TimeRules.formatFull(fixedStartMs));
+                }
+                if (minStartMs > 0L) {
+                    errSb.append("\n• 随机起始下限：").append(TimeRules.formatFull(minStartMs));
+                }
+                errSb.append("\n• 当前时间：").append(TimeRules.formatFull(nowMs))
+                        .append("\n• 巡检点数：").append(areas.size()).append(" 个（每相邻两点间隔需 ≥ 2 分钟）");
+                summaryView.setText(errSb.toString());
+                checkBanner.setText("✕ " + res.errorMessage);
+                checkBanner.setTextColor(UiKit.COLOR_DANGER);
+                checkBanner.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 10, UiKit.COLOR_DANGER, 1));
+                return;
+            }
+            TimeRules.GeneratedSchedule sched = res.schedule;
+            previewSched[0] = sched;
+            styleNormalPreview.run();
+            StringBuilder sb = new StringBuilder("【待写入预览");
+            if (fixedStartMs > 0L) sb.append(" · 跟随服务器开始");
+            if (minStartMs > 0L) sb.append(" · > ").append(TimeRules.formatClock(minStartMs));
+            if (capToNow[0]) sb.append(" · ≤ 当前时间");
+            sb.append(" · 刷卡签到 · 全部正常】\n");
+            sb.append("开始：").append(TimeRules.formatFull(sched.start)).append("\n");
+            List<TimeRules.NamedPoint> pts = new ArrayList<>();
+            for (int i = 0; i < areas.size() && i < sched.points.size(); i++) {
+                String n = PatrolBridge.str(areas.get(i), "name");
+                long t = sched.points.get(i);
+                sb.append("点").append(i + 1).append("  ：").append(TimeRules.formatFull(t))
+                        .append("  ").append(n).append("\n");
+                pts.add(new TimeRules.NamedPoint(t, n));
+            }
+            sb.append("结束：").append(TimeRules.formatFull(sched.end));
+            summaryView.setText(sb.toString());
+            renderTimeCheck(checkBanner, TimeRules.check(planStart, planEnd, sched.start, sched.end, pts));
+        });
+        body.addView(btnGen);
+
         body.addView(UiKit.sectionLabel(ctx, "一键排时间巡检人（默认当前账号，可切换）"));
         final TextView tvStaff = buildStaffRow(ctx, staffId[0], staffName[0], null);
         final Runnable[] refreshSignCheckRef = new Runnable[1];
@@ -1029,6 +1091,7 @@ public final class PatrolDialogs {
         minStartBox.setVisibility(View.GONE);
         minStartBox.addView(UiKit.sectionLabel(ctx, "随机起始时间（所有随机时间点排布在此之后）"));
         final UiKit.DateTimeControl minStartControl = new UiKit.DateTimeControl(ctx, initMinStart, null);
+        minStartControlRef[0] = minStartControl;
         minStartBox.addView(minStartControl.root);
 
         body.addView(UiKit.switchCard(
@@ -1104,64 +1167,6 @@ public final class PatrolDialogs {
             });
         };
         refreshSignCheckRef[0].run();
-
-        TextView btnGen = UiKit.pillButton(ctx, "🎲 随机生成一组合理时间（预览）", false, UiKit.COLOR_PRIMARY);
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        glp.topMargin = UiKit.dp(ctx, 12);
-        btnGen.setLayoutParams(glp);
-        btnGen.setOnClickListener(v -> {
-            long nowMs = System.currentTimeMillis();
-            ServerSnapshotStore.TaskSnapshot curSnap =
-                    latestSnap[0] != null ? latestSnap[0] : ServerSnapshotStore.get(tableNo);
-            long serverStartMs = (curSnap != null && curSnap.hasServerStart()) ? curSnap.actualStartTime : 0L;
-            long fixedStartMs = lockServerStart[0] ? serverStartMs : 0L;
-            long minStartMs = useMinRandomStart[0] ? minStartControl.getMillis() : 0L;
-            TimeRules.ScheduleResult res = TimeRules.generateScheduleConstrained(
-                    planStart, planEnd, areas.size(), nowMs, capToNow[0], fixedStartMs, minStartMs);
-            if (!res.isOk()) {
-                previewSched[0] = null;
-                styleErrorPreview.run();
-                StringBuilder errSb = new StringBuilder();
-                errSb.append("⚠ 无法生成合理随机时间\n").append(res.errorMessage)
-                        .append("\n\n• 计划窗口：").append(TimeRules.formatShort(planStart))
-                        .append(" ~ ").append(TimeRules.formatShort(planEnd));
-                if (fixedStartMs > 0L) {
-                    errSb.append("\n• 服务器开始：").append(TimeRules.formatFull(fixedStartMs));
-                }
-                if (minStartMs > 0L) {
-                    errSb.append("\n• 随机起始下限：").append(TimeRules.formatFull(minStartMs));
-                }
-                errSb.append("\n• 当前时间：").append(TimeRules.formatFull(nowMs))
-                        .append("\n• 巡检点数：").append(areas.size()).append(" 个（每相邻两点间隔需 ≥ 2 分钟）");
-                summaryView.setText(errSb.toString());
-                checkBanner.setText("✕ " + res.errorMessage);
-                checkBanner.setTextColor(UiKit.COLOR_DANGER);
-                checkBanner.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 10, UiKit.COLOR_DANGER, 1));
-                return;
-            }
-            TimeRules.GeneratedSchedule sched = res.schedule;
-            previewSched[0] = sched;
-            styleNormalPreview.run();
-            StringBuilder sb = new StringBuilder("【待写入预览");
-            if (fixedStartMs > 0L) sb.append(" · 跟随服务器开始");
-            if (minStartMs > 0L) sb.append(" · > ").append(TimeRules.formatClock(minStartMs));
-            if (capToNow[0]) sb.append(" · ≤ 当前时间");
-            sb.append(" · 刷卡签到 · 全部正常】\n");
-            sb.append("开始：").append(TimeRules.formatFull(sched.start)).append("\n");
-            List<TimeRules.NamedPoint> pts = new ArrayList<>();
-            for (int i = 0; i < areas.size() && i < sched.points.size(); i++) {
-                String n = PatrolBridge.str(areas.get(i), "name");
-                long t = sched.points.get(i);
-                sb.append("点").append(i + 1).append("  ：").append(TimeRules.formatFull(t))
-                        .append("  ").append(n).append("\n");
-                pts.add(new TimeRules.NamedPoint(t, n));
-            }
-            sb.append("结束：").append(TimeRules.formatFull(sched.end));
-            summaryView.setText(sb.toString());
-            renderTimeCheck(checkBanner, TimeRules.check(planStart, planEnd, sched.start, sched.end, pts));
-        });
-        body.addView(btnGen);
 
         final Dialog[] holder = new Dialog[1];
         holder[0] = UiKit.showCardDialog(
