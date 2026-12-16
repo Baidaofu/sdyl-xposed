@@ -36,6 +36,7 @@ public final class ModuleConfig {
     private static final String KEY_WHITELIST_RAW = "whitelist_staff_codes";
     private static final String PREFIX_AREA_IMEI = "area_imei|";
     private static final String PREFIX_WORK_IMEI = "work_imei|";
+    private static final String PREFIX_ROUTE_ORDER = "route_order|";
 
     public static final String CMD_ACTION = "com.sdyl.xposed.CMD";
 
@@ -338,5 +339,31 @@ public final class ModuleConfig {
         String a = getAreaImei(tableNo, areaId);
         if (!a.isEmpty()) return a;
         return getDefaultImei();
+    }
+
+    /** 读取指定巡检路线持久化保存的巡检点顺序键列表。 */
+    public static List<String> getRouteAreaOrder(String routeName) {
+        String key = RouteOrderRules.normalizeRouteKey(routeName);
+        if (key.isEmpty()) return Collections.emptyList();
+        SharedPreferences sp = prefs();
+        if (sp == null) return Collections.emptyList();
+        String raw = sp.getString(PREFIX_ROUTE_ORDER + key, "");
+        return RouteOrderRules.parseKeys(raw);
+    }
+
+    /** 保存或清除指定巡检路线的持久化巡检点顺序（传入 null/空列表表示恢复默认顺序）。 */
+    public static void setRouteAreaOrder(String routeName, List<String> orderedKeys) {
+        String key = RouteOrderRules.normalizeRouteKey(routeName);
+        if (key.isEmpty()) return;
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        String prefKey = PREFIX_ROUTE_ORDER + key;
+        if (orderedKeys == null || orderedKeys.isEmpty()) {
+            sp.edit().remove(prefKey).apply();
+            XLog.i("cfg", "ROUTE_ORDER cleared for " + key);
+        } else {
+            sp.edit().putString(prefKey, RouteOrderRules.serializeKeys(orderedKeys)).apply();
+            XLog.i("cfg", "ROUTE_ORDER saved for " + key + " (" + orderedKeys.size() + " pts)");
+        }
     }
 }

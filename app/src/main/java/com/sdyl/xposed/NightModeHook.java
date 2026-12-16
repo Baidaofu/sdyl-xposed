@@ -644,15 +644,26 @@ public final class NightModeHook {
     private static void adaptMaterialWidget(View v) {
         String clsName = v.getClass().getName();
         if (clsName.endsWith(".TabLayout")) {
-            if (!Boolean.TRUE.equals(v.getTag(KEY_DARKENED_TEXT))) {
-                try {
-                    v.setBackgroundColor(COLOR_BG_SURFACE);
+            try {
+                v.setBackgroundColor(COLOR_BG_SURFACE);
+                if (!Boolean.TRUE.equals(v.getTag(KEY_DARKENED_TEXT))) {
                     XposedHelpers.callMethod(v, "setTabTextColors", COLOR_TEXT_SECONDARY, COLOR_TEXT_ACCENT);
                     XposedHelpers.callMethod(v, "setSelectedTabIndicatorColor", COLOR_TEXT_ACCENT);
                     v.setTag(KEY_DARKENED_TEXT, Boolean.TRUE);
-                    Drawable bg = v.getBackground();
-                    if (bg != null) v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(bg));
-                } catch (Throwable ignored) {}
+                }
+                Drawable bg = v.getBackground();
+                if (bg != null) v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(bg));
+                // 适配 TabLayout 内部 SlidingTabIndicator / TabView 的浅灰背景（如视频监控底部栏）
+                if (v instanceof ViewGroup) {
+                    darkenTabLayoutChildren((ViewGroup) v);
+                }
+            } catch (Throwable ignored) {}
+        } else if (clsName.contains("TabLayout$TabView") || clsName.contains("TabLayout$SlidingTabIndicator")) {
+            Drawable bg = v.getBackground();
+            if (bg != null && isLightOrGrayDrawable(bg)) {
+                v.setBackgroundColor(COLOR_BG_SURFACE);
+                Drawable next = v.getBackground();
+                if (next != null) v.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(next));
             }
         } else if (clsName.endsWith(".CardView")) {
             if (!Boolean.TRUE.equals(v.getTag(KEY_DARKENED_TEXT))) {
@@ -780,14 +791,14 @@ public final class NightModeHook {
         }
 
         if (d instanceof StateListDrawable) {
-            // 仅当当前态是浅灰/纯白中性底（如获取任务未选中时间胶囊）时暗化，绝不动红/绿/蓝状态胶囊
+            // 仅当当前态是浅灰/纯白中性底（如获取任务未选中时间胶囊、底部 Tab 浅灰底）时暗化，绝不动红/绿/蓝状态胶囊
             Drawable cur = d.getCurrent();
             if (cur instanceof GradientDrawable && Build.VERSION.SDK_INT >= 24) {
                 ColorStateList csl = ((GradientDrawable) cur).getColor();
-                if (csl != null && isNeutralLight(csl.getDefaultColor())) {
+                if (csl != null && isNeutralLightOrMidGray(csl.getDefaultColor())) {
                     ((GradientDrawable) cur.mutate()).setColor(COLOR_BG_ELEVATED);
                 }
-            } else if (cur instanceof ColorDrawable && isNeutralLight(((ColorDrawable) cur).getColor())) {
+            } else if (cur instanceof ColorDrawable && isNeutralLightOrMidGray(((ColorDrawable) cur).getColor())) {
                 return new ColorDrawable(COLOR_BG_SURFACE);
             }
             return d;
@@ -986,8 +997,51 @@ public final class NightModeHook {
         return w < screenW * 0.55f && h < screenH * 0.55f;
     }
 
+    private static void darkenTabLayoutChildren(ViewGroup vg) {
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View child = vg.getChildAt(i);
+            Drawable bg = child.getBackground();
+            if (bg != null && isLightOrGrayDrawable(bg)) {
+                child.setBackgroundColor(COLOR_BG_SURFACE);
+                Drawable next = child.getBackground();
+                if (next != null) child.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(next));
+            }
+            if (child instanceof ViewGroup) {
+                darkenTabLayoutChildren((ViewGroup) child);
+            }
+        }
+    }
+
+    private static boolean isLightOrGrayDrawable(Drawable d) {
+        if (d == null) return false;
+        if (d instanceof ColorDrawable) {
+            return isNeutralLightOrMidGray(((ColorDrawable) d).getColor());
+        }
+        if (d instanceof GradientDrawable && Build.VERSION.SDK_INT >= 24) {
+            ColorStateList csl = ((GradientDrawable) d).getColor();
+            return csl != null && isNeutralLightOrMidGray(csl.getDefaultColor());
+        }
+        if (d instanceof StateListDrawable) {
+            return isLightOrGrayDrawable(d.getCurrent());
+        }
+        if (d instanceof LayerDrawable) {
+            LayerDrawable ld = (LayerDrawable) d;
+            for (int i = 0; i < ld.getNumberOfLayers(); i++) {
+                if (isLightOrGrayDrawable(ld.getDrawable(i))) return true;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 23 && d instanceof DrawableWrapper) {
+            return isLightOrGrayDrawable(((DrawableWrapper) d).getDrawable());
+        }
+        return false;
+    }
+
     private static boolean isNeutralLight(int color) {
         return Color.alpha(color) >= 20 && saturation(color) < 0.16f && luminance(color) >= 200f;
+    }
+
+    private static boolean isNeutralLightOrMidGray(int color) {
+        return Color.alpha(color) >= 20 && saturation(color) < 0.16f && luminance(color) >= 165f;
     }
 
     private static boolean isBrandBlue(int color) {

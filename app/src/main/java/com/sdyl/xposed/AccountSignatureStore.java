@@ -1,5 +1,6 @@
 package com.sdyl.xposed;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -16,9 +17,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
@@ -37,6 +41,7 @@ public final class AccountSignatureStore {
     private static final String CLS_API = "com.supcon.mes.mbap.network.Api";
     private static final String CLS_NETWORK_API = "com.supcon.mes.middleware.model.network.NetworkAPI";
     private static final String CLS_CONSTANT = "com.supcon.mes.middleware.constant.Constant";
+    private static final long PREWARM_TTL_MS = 5L * 60_000L;
 
     private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "sdyl-acct-sign");
@@ -44,6 +49,7 @@ public final class AccountSignatureStore {
         return t;
     });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ConcurrentHashMap<String, Long> LAST_PREWARM_AT = new ConcurrentHashMap<>();
 
     public enum Status {
         VERIFIED_ONLINE,
@@ -77,6 +83,44 @@ public final class AccountSignatureStore {
     }
 
     private AccountSignatureStore() {}
+
+    /**
+     * 安装后台静默预热 hook：联网进入首页或巡检管理时，为当前登录白名单账号预核验一次服务器签名，
+     * 避免之后进入无信号现场时因未核验而无法开启自动已检。
+     */
+    public static void install(final ClassLoader cl) {
+        try {
+            XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (!(p.thisObject instanceof Activity)) return;
+                        String name = p.thisObject.getClass().getSimpleName();
+                        if (!"MainActivity".equals(name) && !"XJOfflineHomeActivity".equals(name)) return;
+                        if (!ModuleConfig.isCurrentUserWhitelisted(cl)) return;
+                        prewarmCurrentAccount(cl);
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XLog.i("sign", "账户服务器签名静默预热 hook 已安装");
+        } catch (Throwable t) {
+            XLog.e("sign", "install AccountSignatureStore prewarm hook failed", t);
+        }
+    }
+
+    public static void prewarmCurrentAccount(final ClassLoader cl) {
+        try {
+            StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
+            if (me == null || TextUtils.isEmpty(me.staffId)) return;
+            String key = SignatureRules.cacheKey(currentHostIp(cl), me.staffId);
+            if (key.isEmpty()) return;
+            long now = System.currentTimeMillis();
+            Long prev = LAST_PREWARM_AT.get(key);
+            if (prev != null && now - prev < PREWARM_TTL_MS) return;
+            LAST_PREWARM_AT.put(key, now);
+            verifyForStaffAsync(cl, me.staffId, null);
+        } catch (Throwable ignored) {}
+    }
 
     /**
      * 异步向服务器核验指定 staffId 是否已设置固定签名并准备好签名图片文件。
@@ -177,13 +221,18 @@ public final class AccountSignatureStore {
 
     private static ServerSignQuery queryServerSignPicUrl(Object networkApi, long staffIdLong, String staffIdStr) {
         // 优先调用与 SettingActivity / ModifyPersonalImageInfoController 相同的 getPerson(long)
+        // 注意：BAP5CommonEntity<ArrayList<PersonEntity>> 的人员列表在 resp.list（而非 resp.data）！
         try {
             Object flowable = XposedHelpers.callMethod(networkApi, "getPerson", staffIdLong);
             Object resp = XposedHelpers.callMethod(flowable, "blockingFirst");
             if (resp != null) {
-                Object data = XposedHelpers.getObjectField(resp, "data");
-                if (data instanceof List) {
-                    List<?> list = (List<?>) data;
+                Object listObj = null;
+                try { listObj = XposedHelpers.getObjectField(resp, "list"); } catch (Throwable ignored) {}
+                if (!(listObj instanceof List)) {
+                    try { listObj = XposedHelpers.getObjectField(resp, "data"); } catch (Throwable ignored) {}
+                }
+                if (listObj instanceof List) {
+                    List<?> list = (List<?>) listObj;
                     Object matched = null;
                     for (Object p : list) {
                         if (p == null) continue;
@@ -198,12 +247,17 @@ public final class AccountSignatureStore {
                     }
                     if (matched != null) {
                         String url = readSignPicUrl(matched);
+                        XLog.i("sign", "getPerson(" + staffIdLong + ") matched -> signPicUrl="
+                                + (url.isEmpty() ? "<empty>" : url));
                         return new ServerSignQuery(true, url);
                     }
-                    // 接口成功返回空列表：确认无该账号签名
                     if (Boolean.TRUE.equals(XposedHelpers.getObjectField(resp, "success"))) {
+                        XLog.i("sign", "getPerson(" + staffIdLong + ") returned empty list");
                         return new ServerSignQuery(true, "");
                     }
+                } else if (Boolean.TRUE.equals(XposedHelpers.getObjectField(resp, "success"))) {
+                    XLog.i("sign", "getPerson(" + staffIdLong + ") success with null list/data");
+                    return new ServerSignQuery(true, "");
                 }
             }
         } catch (Throwable t) {
@@ -215,11 +269,18 @@ public final class AccountSignatureStore {
             Object flowable = XposedHelpers.callMethod(networkApi, "getPersonInfoByPersonId", staffIdStr);
             Object resp = XposedHelpers.callMethod(flowable, "blockingFirst");
             if (resp != null) {
-                Object data = XposedHelpers.getObjectField(resp, "data");
+                Object data = null;
+                try { data = XposedHelpers.getObjectField(resp, "data"); } catch (Throwable ignored) {}
+                if (data == null) {
+                    try { data = XposedHelpers.getObjectField(resp, "list"); } catch (Throwable ignored) {}
+                }
                 if (data != null) {
                     long pid = PatrolBridge.longField(data, "id");
                     if (pid <= 0L || pid == staffIdLong) {
-                        return new ServerSignQuery(true, readSignPicUrl(data));
+                        String url = readSignPicUrl(data);
+                        XLog.i("sign", "getPersonInfoByPersonId(" + staffIdStr + ") -> signPicUrl="
+                                + (url.isEmpty() ? "<empty>" : url));
+                        return new ServerSignQuery(true, url);
                     }
                 }
                 if (Boolean.TRUE.equals(XposedHelpers.getObjectField(resp, "success"))) {

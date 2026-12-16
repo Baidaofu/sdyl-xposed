@@ -611,6 +611,147 @@ public final class PatrolBridge {
         }
     }
 
+    /** 提取巡检路线名称（优先 taskName，回退 workRoute.name）。 */
+    public static String resolveRouteName(Object task) {
+        if (task == null) return "";
+        String tn = str(task, "taskName");
+        if (!TextUtils.isEmpty(tn)) return tn;
+        try {
+            Object wr = XposedHelpers.getObjectField(task, "workRoute");
+            if (wr != null) {
+                String wn = str(wr, "name");
+                if (!TextUtils.isEmpty(wn)) return wn;
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    /**
+     * 为本地任务附带经服务端核验的签名文件（若任务本地已有有效手写签名则保留不覆盖）。
+     * 返回值：1=新附带了账户签名，0=沿用已有手写签名，-1=无可用签名文件。
+     */
+    public static int attachVerifiedSignIfMissing(
+            ClassLoader cl,
+            Object task,
+            String staffId,
+            String verifiedAccountSignPath
+    ) {
+        if (task == null) return -1;
+        String tableNo = str(task, "tableNo");
+        Object dbTask = getTaskByTableNo(cl, tableNo);
+        if (dbTask == null) dbTask = task;
+        String existingSign = str(dbTask, "signPicPath");
+        if (AccountSignatureStore.isValidImageFile(existingSign)) {
+            return 0;
+        }
+        String preparedPath = AccountSignatureStore.prepareTaskSignatureFile(
+                cl, tableNo, staffId, verifiedAccountSignPath);
+        if (TextUtils.isEmpty(preparedPath)) {
+            return -1;
+        }
+        XposedHelpers.setObjectField(dbTask, "signPicPath", preparedPath);
+        XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
+        XLog.i("bridge", "attached verified account signature for " + tableNo + " -> " + preparedPath);
+        return 1;
+    }
+
+    /**
+     * 收集「同计划时间段 + 同巡检人」的其他任务实际执行时间区间（仅查本地库与内存快照，零网络请求）。
+     */
+    public static List<ConflictRules.Interval> collectSameSlotPeerIntervals(
+            ClassLoader cl,
+            Object currentTask,
+            String staffId,
+            String staffName
+    ) {
+        List<ConflictRules.Interval> out = new ArrayList<>();
+        if (currentTask == null) return out;
+        String curTableNo = str(currentTask, "tableNo");
+        long planStart = longField(currentTask, "startTime");
+        long planEnd = longField(currentTask, "endTime");
+        if (planStart <= 0L || planEnd <= planStart) return out;
+
+        String normSid = staffId == null ? "" : staffId.trim();
+        String normName = staffName == null ? "" : staffName.trim();
+        java.util.Set<String> seenTableNos = new java.util.HashSet<>();
+        seenTableNos.add(curTableNo);
+
+        // 1) 本地数据库中同计划时间段、同人的其他任务
+        for (Object other : allTasks(cl)) {
+            if (other == null) continue;
+            String tno = str(other, "tableNo");
+            if (TextUtils.isEmpty(tno) || !seenTableNos.add(tno)) continue;
+
+            long oPlanStart = longField(other, "startTime");
+            long oPlanEnd = longField(other, "endTime");
+            if (!ConflictRules.planSlotsOverlap(planStart, planEnd, oPlanStart, oPlanEnd)) continue;
+
+            long aStart = longField(other, "actualStartTime");
+            long aEnd = longField(other, "actualEndTime");
+            List<Object> areas = getTaskAreas(cl, tno);
+            long minPt = Long.MAX_VALUE;
+            long maxPt = 0L;
+            boolean areaStaffMatched = false;
+            for (Object a : areas) {
+                if (a == null) continue;
+                long ct = longField(a, "cardTime");
+                if (boolField(a, "isSigned") && ct > 0L) {
+                    if (ct < minPt) minPt = ct;
+                    if (ct > maxPt) maxPt = ct;
+                    String aSid = str(a, "signStaffId");
+                    String aName = str(a, "signStaffName");
+                    if ((!normSid.isEmpty() && normSid.equals(aSid))
+                            || (!normName.isEmpty() && normName.equals(aName))) {
+                        areaStaffMatched = true;
+                    }
+                }
+            }
+            if (minPt == Long.MAX_VALUE) minPt = 0L;
+
+            // 判断是否属于同一人（执行人 / 完成人 / 巡检点签到人任意命中）
+            String execId = readExecuteUserId(other);
+            String compId = str(other, "completeStaff");
+            String compName = str(other, "completeStaffName");
+            boolean staffMatched = areaStaffMatched
+                    || (!normSid.isEmpty() && (normSid.equals(execId) || normSid.equals(compId)))
+                    || (!normName.isEmpty() && normName.equals(compName));
+            if (!staffMatched) continue;
+
+            long ivStart = aStart > 0L ? aStart : minPt;
+            long ivEnd = aEnd > 0L ? aEnd : maxPt;
+            if (ivStart > 0L && ivEnd > ivStart) {
+                out.add(new ConflictRules.Interval(tno, resolveRouteName(other), ivStart, ivEnd));
+            }
+        }
+
+        // 2) 内存中的服务端快照（涵盖已上传或已归档的同时段同人任务）
+        for (ServerSnapshotStore.TaskSnapshot snap : ServerSnapshotStore.allSnapshots()) {
+            if (snap == null || TextUtils.isEmpty(snap.tableNo) || !seenTableNos.add(snap.tableNo)) continue;
+            long sStart = snap.actualStartTime;
+            long sEnd = snap.actualEndTime;
+            if (sStart <= 0L || sEnd <= sStart) continue;
+            if (!ConflictRules.planSlotsOverlap(planStart, planEnd, sStart, sEnd)) continue;
+
+            boolean matched = (!normSid.isEmpty() && (normSid.equals(snap.executeUserId) || normSid.equals(snap.completeStaffId)))
+                    || (!normName.isEmpty() && (normName.equals(snap.bestStarterName()) || normName.equals(snap.bestFinisherName())));
+            if (!matched) {
+                for (ServerSnapshotStore.AreaRecord ar : snap.areas.values()) {
+                    if (ar == null) continue;
+                    if ((!normSid.isEmpty() && normSid.equals(ar.signStaffId))
+                            || (!normName.isEmpty() && normName.equals(ar.signStaffName))) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (matched) {
+                out.add(new ConflictRules.Interval(snap.tableNo, snap.tableNo, sStart, sEnd));
+            }
+        }
+
+        return out;
+    }
+
     /**
      * 一键应用整单随机时间到本地（开始时间 + 所有巡检点签到/完成时间 + 结束时间），纯本地不上传。
      */
@@ -623,16 +764,17 @@ public final class PatrolBridge {
             boolean manualSign,
             String signReasonId
     ) {
-        return applyScheduleToTask(cl, task, sched, staffId, staffName, manualSign, signReasonId, false, null);
+        return applyScheduleToTask(cl, task, null, sched, staffId, staffName, manualSign, signReasonId, false, null);
     }
 
     /**
-     * 一键应用整单随机时间到本地；当 autoMarkCompleted=true 且提供经服务端核验的签名图路径时，
-     * 自动将本地任务置为「已检」并在任务尚无签字时附带该签名图片（上传时由原版打包随单上传）。
+     * 一键应用整单随机时间到本地；支持传入自定义排序后的 orderedAreas 列表，
+     * 以及当 autoMarkCompleted=true 且提供经服务端核验的签名图路径时自动置为「已检」并附带签名。
      */
     public static String applyScheduleToTask(
             ClassLoader cl,
             Object task,
+            List<Object> orderedAreas,
             TimeRules.GeneratedSchedule sched,
             String staffId,
             String staffName,
@@ -643,7 +785,8 @@ public final class PatrolBridge {
     ) {
         try {
             String tableNo = str(task, "tableNo");
-            List<Object> areas = getTaskAreas(cl, tableNo);
+            List<Object> areas = (orderedAreas != null && !orderedAreas.isEmpty())
+                    ? orderedAreas : getTaskAreas(cl, tableNo);
             saveLocalStartTime(cl, task, sched.start, false, staffId, staffName);
             for (int i = 0; i < areas.size() && i < sched.points.size(); i++) {
                 Object area = areas.get(i);
@@ -661,24 +804,12 @@ public final class PatrolBridge {
             boolean doMarkCompleted = false;
             boolean attachedAutoSign = false;
             if (autoMarkCompleted) {
-                Object dbTask = getTaskByTableNo(cl, tableNo);
-                if (dbTask == null) dbTask = task;
-                String existingSign = str(dbTask, "signPicPath");
-                if (AccountSignatureStore.isValidImageFile(existingSign)) {
-                    // 任务本地已有有效手写签名：保留原签名并置为已检
+                int signRes = attachVerifiedSignIfMissing(cl, task, staffId, verifiedAccountSignPath);
+                if (signRes >= 0) {
                     doMarkCompleted = true;
+                    attachedAutoSign = (signRes == 1);
                 } else {
-                    String preparedPath = AccountSignatureStore.prepareTaskSignatureFile(
-                            cl, tableNo, staffId, verifiedAccountSignPath);
-                    if (!TextUtils.isEmpty(preparedPath)) {
-                        XposedHelpers.setObjectField(dbTask, "signPicPath", preparedPath);
-                        XposedHelpers.callStaticMethod(cls(cl, CLS_CACHE), "updateTask", dbTask);
-                        doMarkCompleted = true;
-                        attachedAutoSign = true;
-                        XLog.i("bridge", "attached verified account signature for " + tableNo + " -> " + preparedPath);
-                    } else {
-                        XLog.i("bridge", "skip auto-complete for " + tableNo + ": verified signature file unavailable");
-                    }
+                    XLog.i("bridge", "skip auto-complete for " + tableNo + ": verified signature file unavailable");
                 }
             }
 

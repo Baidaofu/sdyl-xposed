@@ -259,12 +259,14 @@ public final class PatrolDialogs {
         // 完成人选择
         body.addView(UiKit.sectionLabel(ctx, "任务完成人"));
         final TextView staffDisplay = buildStaffRow(ctx, staffId[0], staffName[0], null);
+        final SignatureAttachHelper signHelper = new SignatureAttachHelper(ctx, cl, target);
         staffDisplay.setOnClickListener(v -> StaffPickerDialog.show(
                 ctx, cl, target, staffId[0], staffName[0],
                 picked -> {
                     staffId[0] = picked.staffId;
                     staffName[0] = picked.name;
                     staffDisplay.setText(formatStaffLabel(picked.name, picked.staffId));
+                    signHelper.verifyFor(staffId[0], staffName[0]);
                 }));
         body.addView(staffDisplay);
 
@@ -274,6 +276,8 @@ public final class PatrolDialogs {
                 "关闭自动上传后可在巡检管理右下角「上传任务」整单补传",
                 true,
                 checked -> markCompleted[0] = checked));
+        body.addView(signHelper.root);
+        signHelper.verifyFor(staffId[0], staffName[0]);
 
         body.addView(UiKit.switchCard(
                 ctx,
@@ -319,6 +323,7 @@ public final class PatrolDialogs {
                 v -> {
                     final long endMs = timeControl.getMillis();
                     if (!uploadNow[0]) {
+                        if (markCompleted[0]) signHelper.applyIfEnabled(staffId[0]);
                         String msg = PatrolBridge.saveLocalEndTime(
                                 cl, target, endMs, markCompleted[0], clearDelayEnd[0], staffId[0], staffName[0]);
                         if (holder[0] != null) holder[0].dismiss();
@@ -339,6 +344,7 @@ public final class PatrolDialogs {
                             "确认保存并上传",
                             UiKit.COLOR_DANGER,
                             () -> {
+                                if (markCompleted[0]) signHelper.applyIfEnabled(staffId[0]);
                                 PatrolBridge.saveLocalEndTime(
                                         cl, target, endMs, markCompleted[0], clearDelayEnd[0], staffId[0], staffName[0]);
                                 String r = PatrolBridge.uploadTaskOrArea(
@@ -447,14 +453,18 @@ public final class PatrolDialogs {
 
         body.addView(UiKit.sectionLabel(ctx, "任务完成人"));
         final TextView finisherDisplay = buildStaffRow(ctx, finisherId[0], finisherName[0], null);
+        final SignatureAttachHelper signHelper = new SignatureAttachHelper(ctx, cl, target);
         finisherDisplay.setOnClickListener(v -> StaffPickerDialog.show(
                 ctx, cl, target, finisherId[0], finisherName[0],
                 picked -> {
                     finisherId[0] = picked.staffId;
                     finisherName[0] = picked.name;
                     finisherDisplay.setText(formatStaffLabel(picked.name, picked.staffId));
+                    signHelper.verifyFor(finisherId[0], finisherName[0]);
                 }));
         body.addView(finisherDisplay);
+        body.addView(signHelper.root);
+        signHelper.verifyFor(finisherId[0], finisherName[0]);
 
         body.addView(checkBanner);
         revalidate.run();
@@ -511,6 +521,7 @@ public final class PatrolDialogs {
                     final long sMs = startHolder[0].getMillis();
                     final long eMs = endHolder[0].getMillis();
                     if (!uploadNow[0]) {
+                        signHelper.applyIfEnabled(finisherId[0]);
                         String msg = PatrolBridge.saveLocalStartAndEndTime(
                                 cl, target,
                                 sMs, starterId[0], starterName[0], clearDelayStart[0],
@@ -532,6 +543,7 @@ public final class PatrolDialogs {
                             "确认保存并上传",
                             UiKit.COLOR_DANGER,
                             () -> {
+                                signHelper.applyIfEnabled(finisherId[0]);
                                 PatrolBridge.saveLocalStartAndEndTime(
                                         cl, target,
                                         sMs, starterId[0], starterName[0], clearDelayStart[0],
@@ -921,7 +933,11 @@ public final class PatrolDialogs {
         final long planEnd = PatrolBridge.longField(target, "endTime");
         final long actualStart = PatrolBridge.longField(target, "actualStartTime");
         final long actualEnd = PatrolBridge.longField(target, "actualEndTime");
-        final List<Object> areas = PatrolBridge.getTaskAreas(cl, tableNo);
+        final String routeName = PatrolBridge.resolveRouteName(target);
+        final List<Object> originalAreas = PatrolBridge.getTaskAreas(cl, tableNo);
+        final RouteOrderRules.NameExtractor<Object> areaNameFn = a -> PatrolBridge.str(a, "name");
+        final List<Object> areas = new ArrayList<>(RouteOrderRules.applySavedOrder(
+                originalAreas, ModuleConfig.getRouteAreaOrder(routeName), areaNameFn));
 
         StaffDirectory.StaffInfo me = StaffDirectory.currentAccount(cl);
         final String[] staffId = {me.staffId};
@@ -936,6 +952,7 @@ public final class PatrolDialogs {
         final String[] verifiedSignPath = {""};
         final int[] verifySeq = {0};
         final ServerSnapshotStore.TaskSnapshot[] latestSnap = {ServerSnapshotStore.get(tableNo)};
+        final List<ConflictRules.Interval> peerIntervals = new ArrayList<>();
 
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -987,6 +1004,8 @@ public final class PatrolDialogs {
         showCurrent.run();
 
         final UiKit.DateTimeControl[] minStartControlRef = new UiKit.DateTimeControl[1];
+        final UiKit.SwitchCardHandle[] minStartSwitchRef = new UiKit.SwitchCardHandle[1];
+        final LinearLayout[] minStartBoxRef = new LinearLayout[1];
 
         TextView btnGen = UiKit.pillButton(ctx, "🎲 随机生成一组合理时间（预览）", false, UiKit.COLOR_PRIMARY);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
@@ -1032,6 +1051,7 @@ public final class PatrolDialogs {
             if (fixedStartMs > 0L) sb.append(" · 跟随服务器开始");
             if (minStartMs > 0L) sb.append(" · > ").append(TimeRules.formatClock(minStartMs));
             if (capToNow[0]) sb.append(" · ≤ 当前时间");
+            if (RouteOrderRules.isDifferentOrder(originalAreas, areas)) sb.append(" · 自定义顺序");
             sb.append(" · 刷卡签到 · 全部正常】\n");
             sb.append("开始：").append(TimeRules.formatFull(sched.start)).append("\n");
             List<TimeRules.NamedPoint> pts = new ArrayList<>();
@@ -1044,9 +1064,59 @@ public final class PatrolDialogs {
             }
             sb.append("结束：").append(TimeRules.formatFull(sched.end));
             summaryView.setText(sb.toString());
-            renderTimeCheck(checkBanner, TimeRules.check(planStart, planEnd, sched.start, sched.end, pts));
+
+            List<String> issues = new ArrayList<>(TimeRules.check(planStart, planEnd, sched.start, sched.end, pts));
+            long workStart = ConflictRules.effectiveWorkStart(sched, fixedStartMs > 0L);
+            List<ConflictRules.Interval> overlaps = ConflictRules.findOverlaps(workStart, sched.end, peerIntervals);
+            for (ConflictRules.Interval ov : overlaps) {
+                issues.add("与同时段同人任务「" + ov.shortName() + "」（"
+                        + TimeRules.formatClock(ov.startMs) + "~" + TimeRules.formatClock(ov.endMs) + "）时间重叠");
+            }
+            renderTimeCheck(checkBanner, issues);
         });
         body.addView(btnGen);
+
+        // 同时段 + 同人 已有任务提示条（点击可直接将最晚结束时间设为随机起始下限）
+        final TextView peerBanner = UiKit.banner(ctx, "", UiKit.COLOR_WARN_SOFT, UiKit.COLOR_WARN);
+        peerBanner.setVisibility(View.GONE);
+        body.addView(peerBanner);
+
+        final Runnable refreshPeerIntervals = () -> {
+            peerIntervals.clear();
+            peerIntervals.addAll(PatrolBridge.collectSameSlotPeerIntervals(cl, target, staffId[0], staffName[0]));
+            if (peerIntervals.isEmpty()) {
+                peerBanner.setVisibility(View.GONE);
+                peerBanner.setOnClickListener(null);
+                return;
+            }
+            StringBuilder psb = new StringBuilder("⏱ 同时段同人已有任务（");
+            psb.append(peerIntervals.size()).append(" 条）：");
+            int limit = Math.min(3, peerIntervals.size());
+            for (int i = 0; i < limit; i++) {
+                ConflictRules.Interval iv = peerIntervals.get(i);
+                psb.append("\n• ").append(iv.shortName()).append("：")
+                        .append(TimeRules.formatClock(iv.startMs)).append(" ~ ")
+                        .append(TimeRules.formatClock(iv.endMs));
+            }
+            if (peerIntervals.size() > limit) {
+                psb.append("\n… 还有 ").append(peerIntervals.size() - limit).append(" 条");
+            }
+            final long latestEnd = ConflictRules.latestPeerEnd(peerIntervals);
+            if (latestEnd > planStart && latestEnd < planEnd) {
+                psb.append("\n点击此处将随机起始下限设为 ").append(TimeRules.formatClock(latestEnd));
+                peerBanner.setOnClickListener(v -> {
+                    useMinRandomStart[0] = true;
+                    if (minStartControlRef[0] != null) minStartControlRef[0].setMillis(latestEnd);
+                    if (minStartSwitchRef[0] != null) minStartSwitchRef[0].setChecked(true);
+                    if (minStartBoxRef[0] != null) minStartBoxRef[0].setVisibility(View.VISIBLE);
+                    UiKit.toast(ctx, "已将随机起始下限设为 " + TimeRules.formatClock(latestEnd));
+                });
+            } else {
+                peerBanner.setOnClickListener(null);
+            }
+            peerBanner.setText(psb.toString());
+            peerBanner.setVisibility(View.VISIBLE);
+        };
 
         body.addView(UiKit.sectionLabel(ctx, "一键排时间巡检人（默认当前账号，可切换）"));
         final TextView tvStaff = buildStaffRow(ctx, staffId[0], staffName[0], null);
@@ -1057,9 +1127,33 @@ public final class PatrolDialogs {
                     staffId[0] = picked.staffId;
                     staffName[0] = picked.name;
                     tvStaff.setText(formatStaffLabel(picked.name, picked.staffId));
+                    refreshPeerIntervals.run();
                     if (refreshSignCheckRef[0] != null) refreshSignCheckRef[0].run();
                 }));
         body.addView(tvStaff);
+
+        // 巡检路线长期巡检点顺序入口
+        if (areas.size() >= 2) {
+            body.addView(UiKit.sectionLabel(ctx, "路线巡检点顺序（同路线长期生效）"));
+            final TextView routeOrderRow = buildStaffRow(ctx, "", "", null);
+            Runnable refreshOrderLabel = () -> {
+                boolean custom = RouteOrderRules.isDifferentOrder(originalAreas, areas);
+                routeOrderRow.setText(custom
+                        ? ("已自定义顺序（" + areas.size() + " 个点 · 点击调整 ›）")
+                        : ("默认顺序（" + areas.size() + " 个点 · 点击调整 ›）"));
+                routeOrderRow.setTextColor(custom ? UiKit.COLOR_PRIMARY : UiKit.COLOR_TEXT);
+            };
+            refreshOrderLabel.run();
+            routeOrderRow.setOnClickListener(v -> showRouteOrderDialog(
+                    ctx, routeName, originalAreas, areas, areaNameFn, newOrdered -> {
+                        areas.clear();
+                        areas.addAll(newOrdered);
+                        previewSched[0] = null;
+                        refreshOrderLabel.run();
+                        showCurrent.run();
+                    }));
+            body.addView(routeOrderRow);
+        }
 
         body.addView(UiKit.switchCard(
                 ctx,
@@ -1081,20 +1175,28 @@ public final class PatrolDialogs {
                     ModuleConfig.setRandomLockServerStart(checked);
                 }));
 
-        // 随机起始时间下限（默认关闭；开启后展开六列滚轮，优先预填同班次上一次结束时间）
+        // 随机起始时间下限（默认关闭；开启后展开六列滚轮，优先预填同时段同人最晚结束或上次结束时间）
+        refreshPeerIntervals.run();
+        long peerLatest = ConflictRules.latestPeerEnd(peerIntervals);
         long lastEnd = ModuleConfig.getLastAppliedEndMs();
-        long initMinStart = (lastEnd > planStart && lastEnd < planEnd)
-                ? lastEnd
-                : TimeRules.suggestStartTime(0L, planStart, planEnd, System.currentTimeMillis());
+        long initMinStart;
+        if (peerLatest > planStart && peerLatest < planEnd) {
+            initMinStart = peerLatest;
+        } else if (lastEnd > planStart && lastEnd < planEnd) {
+            initMinStart = lastEnd;
+        } else {
+            initMinStart = TimeRules.suggestStartTime(0L, planStart, planEnd, System.currentTimeMillis());
+        }
         final LinearLayout minStartBox = new LinearLayout(ctx);
         minStartBox.setOrientation(LinearLayout.VERTICAL);
         minStartBox.setVisibility(View.GONE);
         minStartBox.addView(UiKit.sectionLabel(ctx, "随机起始时间（所有随机时间点排布在此之后）"));
         final UiKit.DateTimeControl minStartControl = new UiKit.DateTimeControl(ctx, initMinStart, null);
         minStartControlRef[0] = minStartControl;
+        minStartBoxRef[0] = minStartBox;
         minStartBox.addView(minStartControl.root);
 
-        body.addView(UiKit.switchCard(
+        UiKit.SwitchCardHandle minStartSwitch = UiKit.switchCardControllable(
                 ctx,
                 "限制随机起始时间",
                 "指定时间下限，避免与前序已完成任务时间重叠",
@@ -1102,7 +1204,9 @@ public final class PatrolDialogs {
                 checked -> {
                     useMinRandomStart[0] = checked;
                     minStartBox.setVisibility(checked ? View.VISIBLE : View.GONE);
-                }));
+                });
+        minStartSwitchRef[0] = minStartSwitch;
+        body.addView(minStartSwitch.root);
         body.addView(minStartBox);
 
         final UiKit.SwitchCardHandle autoCompleteCard = UiKit.switchCardControllable(
@@ -1189,7 +1293,7 @@ public final class PatrolDialogs {
                                     verifiedSignPath[0],
                                     AccountSignatureStore.isValidImageFile(verifiedSignPath[0]));
                     String msg = PatrolBridge.applyScheduleToTask(
-                            cl, target, previewSched[0], staffId[0], staffName[0],
+                            cl, target, areas, previewSched[0], staffId[0], staffName[0],
                             false, null, canAutoComplete, canAutoComplete ? verifiedSignPath[0] : null);
                     if (holder[0] != null) holder[0].dismiss();
                     UiKit.toast(ctx, msg);
@@ -1464,6 +1568,261 @@ public final class PatrolDialogs {
             banner.setText(sb.toString());
             banner.setTextColor(UiKit.COLOR_DANGER);
             banner.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_DANGER_SOFT, 10, 0, 0));
+        }
+    }
+
+    private interface OnRouteOrderSaved {
+        void onSaved(List<Object> orderedAreas);
+    }
+
+    /**
+     * 二级弹窗：针对巡检路线名称持久化调整巡检点顺序（上移 / 下移 / 一键倒序 / 恢复默认）。
+     * 保存后对该路线后续时段与次日同路线任务长期生效。
+     */
+    private static void showRouteOrderDialog(
+            final Context ctx,
+            final String routeName,
+            final List<Object> originalAreas,
+            final List<Object> currentOrdered,
+            final RouteOrderRules.NameExtractor<Object> nameFn,
+            final OnRouteOrderSaved onSaved
+    ) {
+        UiKit.syncHostColors(ctx);
+        final List<Object> working = new ArrayList<>(currentOrdered);
+
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        // 顶部快捷操作栏：一键倒序 / 恢复默认
+        LinearLayout quickRow = new LinearLayout(ctx);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qlp.bottomMargin = UiKit.dp(ctx, 8);
+        quickRow.setLayoutParams(qlp);
+
+        TextView btnReverse = UiKit.pillButton(ctx, "⇅ 一键倒序", true, UiKit.COLOR_PRIMARY);
+        LinearLayout.LayoutParams blp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        blp1.rightMargin = UiKit.dp(ctx, 6);
+        btnReverse.setLayoutParams(blp1);
+
+        TextView btnReset = UiKit.pillButton(ctx, "↺ 恢复默认", true, UiKit.COLOR_MUTED);
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        blp2.leftMargin = UiKit.dp(ctx, 6);
+        btnReset.setLayoutParams(blp2);
+
+        quickRow.addView(btnReverse);
+        quickRow.addView(btnReset);
+        body.addView(quickRow);
+
+        final LinearLayout listBox = new LinearLayout(ctx);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(listBox);
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            listBox.removeAllViews();
+            for (int i = 0; i < working.size(); i++) {
+                final int idx = i;
+                String name = nameFn.extractName(working.get(i));
+                if (TextUtils.isEmpty(name)) name = "巡检点 " + (i + 1);
+
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_SURFACE, 6, UiKit.COLOR_BORDER, 1));
+                row.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 8), UiKit.dp(ctx, 8));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rlp.topMargin = UiKit.dp(ctx, 6);
+                row.setLayoutParams(rlp);
+
+                TextView tvIndex = new TextView(ctx);
+                tvIndex.setText(String.valueOf(i + 1));
+                tvIndex.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tvIndex.setTypeface(Typeface.DEFAULT_BOLD);
+                tvIndex.setTextColor(UiKit.COLOR_PRIMARY);
+                tvIndex.setGravity(Gravity.CENTER);
+                tvIndex.setBackground(UiKit.roundedRect(ctx, UiKit.COLOR_PRIMARY_SOFT, 12, 0, 0));
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 24), UiKit.dp(ctx, 24));
+                ilp.rightMargin = UiKit.dp(ctx, 8);
+                tvIndex.setLayoutParams(ilp);
+                row.addView(tvIndex);
+
+                TextView tvName = new TextView(ctx);
+                tvName.setText(name);
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                tvName.setTextColor(UiKit.COLOR_TEXT);
+                tvName.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(tvName);
+
+                TextView btnUp = makeOrderActionBtn(ctx, "↑", idx > 0);
+                btnUp.setOnClickListener(v -> {
+                    if (idx > 0) {
+                        java.util.Collections.swap(working, idx, idx - 1);
+                        renderRef[0].run();
+                    }
+                });
+                row.addView(btnUp);
+
+                TextView btnDown = makeOrderActionBtn(ctx, "↓", idx < working.size() - 1);
+                LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) btnDown.getLayoutParams();
+                dlp.leftMargin = UiKit.dp(ctx, 6);
+                btnDown.setLayoutParams(dlp);
+                btnDown.setOnClickListener(v -> {
+                    if (idx < working.size() - 1) {
+                        java.util.Collections.swap(working, idx, idx + 1);
+                        renderRef[0].run();
+                    }
+                });
+                row.addView(btnDown);
+
+                listBox.addView(row);
+            }
+        };
+
+        btnReverse.setOnClickListener(v -> {
+            java.util.Collections.reverse(working);
+            renderRef[0].run();
+        });
+        btnReset.setOnClickListener(v -> {
+            working.clear();
+            working.addAll(originalAreas);
+            renderRef[0].run();
+        });
+        renderRef[0].run();
+
+        final Dialog[] dlgHolder = new Dialog[1];
+        dlgHolder[0] = UiKit.showCardDialog(
+                ctx,
+                "设置路线巡检点顺序",
+                TextUtils.isEmpty(routeName) ? "按顺序生成各点时间" : ("路线：" + routeName + "（同路线长期生效）"),
+                body,
+                "保存路线顺序",
+                UiKit.COLOR_PRIMARY,
+                v -> {
+                    if (RouteOrderRules.isDifferentOrder(originalAreas, working)) {
+                        List<String> keys = RouteOrderRules.buildAreaKeys(working, nameFn);
+                        ModuleConfig.setRouteAreaOrder(routeName, keys);
+                    } else {
+                        ModuleConfig.setRouteAreaOrder(routeName, null);
+                    }
+                    if (onSaved != null) onSaved.onSaved(new ArrayList<>(working));
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    UiKit.toast(ctx, "已保存该路线的巡检点顺序");
+                },
+                null,
+                null
+        );
+    }
+
+    private static TextView makeOrderActionBtn(Context ctx, String label, boolean enabled) {
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextColor(enabled ? UiKit.COLOR_PRIMARY : UiKit.COLOR_HINT);
+        tv.setBackground(UiKit.roundedRect(
+                ctx,
+                enabled ? UiKit.COLOR_PRIMARY_SOFT : UiKit.COLOR_CARD_BG,
+                6,
+                enabled ? 0 : UiKit.COLOR_DIVIDER,
+                enabled ? 0 : 1));
+        tv.setAlpha(enabled ? 1.0f : 0.45f);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(ctx, 32), UiKit.dp(ctx, 30)));
+        return tv;
+    }
+
+    /**
+     * 供「设置结束时间」与「编辑开始与结束时间」复用的签名状态条 + 核验附带开关。
+     */
+    private static final class SignatureAttachHelper {
+        final LinearLayout root;
+        private final ClassLoader cl;
+        private final Object task;
+        private final boolean hasLocalManualSign;
+        private final UiKit.SwitchCardHandle switchCard;
+        private boolean wantAttach = true;
+        private boolean verified = false;
+        private String verifiedStaffId = "";
+        private String verifiedPath = "";
+        private int seq = 0;
+
+        SignatureAttachHelper(Context ctx, ClassLoader cl, Object task) {
+            this.cl = cl;
+            this.task = task;
+            this.root = new LinearLayout(ctx);
+            this.root.setOrientation(LinearLayout.VERTICAL);
+
+            String existingSign = PatrolBridge.str(task, "signPicPath");
+            this.hasLocalManualSign = AccountSignatureStore.isValidImageFile(existingSign);
+            if (hasLocalManualSign) {
+                this.switchCard = null;
+                this.root.addView(UiKit.banner(
+                        ctx,
+                        "✓ 本地任务已有有效签名文件（上传时将自动携带）",
+                        UiKit.COLOR_SUCCESS_SOFT,
+                        UiKit.COLOR_SUCCESS));
+            } else {
+                this.switchCard = UiKit.switchCardControllable(
+                        ctx,
+                        "自动附带完成人服务器签名",
+                        "正在核验完成人的服务器签名…",
+                        false,
+                        checked -> wantAttach = checked);
+                this.switchCard.setEnabled(false, "正在核验完成人的服务器签名，请稍候");
+                this.root.addView(this.switchCard.root);
+            }
+        }
+
+        void verifyFor(final String staffId, final String staffName) {
+            if (hasLocalManualSign || switchCard == null) return;
+            final int curSeq = ++seq;
+            final String display = TextUtils.isEmpty(staffName) ? staffId : staffName;
+            verified = false;
+            verifiedStaffId = "";
+            verifiedPath = "";
+            wantAttach = false;
+            switchCard.setChecked(false);
+            switchCard.setEnabled(false, "正在核验「" + display + "」的服务器签名，请稍候");
+            switchCard.setSubtitle("正在核验「" + display + "」的服务器签名…", UiKit.COLOR_HINT);
+
+            AccountSignatureStore.verifyForStaffAsync(cl, staffId, res -> {
+                if (curSeq != seq) return;
+                if (res != null && res.isVerified()
+                        && SignatureRules.isAutoCompleteAllowed(true, res.staffId, staffId, res.localPath, true)) {
+                    verified = true;
+                    verifiedStaffId = res.staffId;
+                    verifiedPath = res.localPath;
+                    wantAttach = true;
+                    switchCard.setEnabled(true, "");
+                    switchCard.setChecked(true);
+                    switchCard.setSubtitle("已确认「" + display + "」有服务器签名，保存为已检时自动附带", UiKit.COLOR_SUCCESS);
+                } else if (res != null && res.status == AccountSignatureStore.Status.NO_SIGNATURE) {
+                    verified = false;
+                    wantAttach = false;
+                    switchCard.setChecked(false);
+                    switchCard.setEnabled(false, "「" + display + "」无服务器签名，请手动结束签字");
+                    switchCard.setSubtitle("「" + display + "」无服务器签名（上传前请手动签字）", UiKit.COLOR_DANGER);
+                } else {
+                    verified = false;
+                    wantAttach = false;
+                    switchCard.setChecked(false);
+                    switchCard.setEnabled(false, "未联网且无「" + display + "」已核验签名缓存");
+                    switchCard.setSubtitle("未联网且无「" + display + "」已核验签名缓存", UiKit.COLOR_WARN);
+                }
+            });
+        }
+
+        void applyIfEnabled(String selectedStaffId) {
+            if (hasLocalManualSign || !wantAttach) return;
+            if (!SignatureRules.isAutoCompleteAllowed(
+                    verified, verifiedStaffId, selectedStaffId, verifiedPath,
+                    AccountSignatureStore.isValidImageFile(verifiedPath))) {
+                return;
+            }
+            PatrolBridge.attachVerifiedSignIfMissing(cl, task, selectedStaffId, verifiedPath);
         }
     }
 

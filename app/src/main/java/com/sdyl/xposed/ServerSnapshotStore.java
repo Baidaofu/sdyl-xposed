@@ -246,6 +246,10 @@ public final class ServerSnapshotStore {
         return MEM.get(tableNo);
     }
 
+    public static List<TaskSnapshot> allSnapshots() {
+        return new ArrayList<>(MEM.values());
+    }
+
     /**
      * 联网时发起一次轻量只读查询（/msService/PATROL/getMyTaskListArea），补全当前任务最新的服务端状态与各巡检点记录；
      * 断网或接口不可用时静默返回缓存值，绝不写服务端、绝不卡主线程。
