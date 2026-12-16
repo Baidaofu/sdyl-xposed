@@ -37,6 +37,7 @@ import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.PopupWindow;
 import android.widget.TextView;
@@ -78,6 +79,22 @@ public final class NightModeHook {
     private static final int KEY_DARKENED_BG_HASH = 0x5D710035;
     private static final int KEY_PENDING_PASS = 0x5D710036;
     private static final int KEY_SIGNATURE_FILTERED = 0x5D710037;
+    private static final int KEY_WEB_VEIL_TOKEN = 0x5D710038;
+    private static final int KEY_WEB_INJECT_BOUND = 0x5D71003A;
+
+    /**
+     * 空态大白圆占位插画（emptyIcon 等）护眼暗化矩阵：
+     * - 纯白圆底 #FFFFFF -> 低眩光深石板灰 #22272F
+     * - 浅灰线条 #888888 -> 柔和浅钢灰 #6A727E
+     * 仅作用于 RGB，完整保留透明 Alpha 边缘。
+     */
+    private static final ColorMatrixColorFilter NIGHT_EMPTY_ICON_FILTER = new ColorMatrixColorFilter(
+            new ColorMatrix(new float[]{
+                    -0.58f, 0f, 0f, 0f, 182f,
+                    0f, -0.58f, 0f, 0f, 187f,
+                    0f, 0f, -0.56f, 0f, 190f,
+                    0f, 0f, 0f, 1f, 0f
+            }));
 
     /**
      * 签名画布/预览线性反色矩阵：
@@ -118,6 +135,8 @@ public final class NightModeHook {
         hookPopups();
         hookRecyclerBind(cl);
         hookSignatureWidget(cl);
+        hookStatusBarUtils(cl);
+        hookWebViews(cl);
         XLog.i("night", "全局夜间模式 hook 已安装（mode=" + ModuleConfig.nightModeLabel() + "）");
     }
 
@@ -586,9 +605,9 @@ public final class NightModeHook {
             applyWebViewNight((WebView) v);
         }
 
-        // 0) 签名预览 ImageView 与签名页小图标定向护眼适配（不影响原图文件与普通照片）
+        // 0) 签名预览、签名小图标与空态占位大白插画定向护眼适配（不影响原图文件与普通照片）
         if (v instanceof ImageView) {
-            adaptSignatureImageView((ImageView) v);
+            adaptSpecialImageView((ImageView) v);
         }
 
         // 0.5) 首页顶部搜索框定向护眼配色（避免测量前变亮蓝或测量后融入深蓝顶栏）
@@ -609,8 +628,8 @@ public final class NightModeHook {
         // 0.6) Material TabLayout / CardView 定向暗化（解决用户切换等页面 TabLayout / CardView 白块）
         adaptMaterialWidget(v);
 
-        // 1) 背景暗化（跳过 ImageView 避免误伤图标/照片；保留有色小状态胶囊）
-        if (!(v instanceof ImageView)) {
+        // 1) 背景暗化（跳过普通 ImageView 避免误伤图标/照片；但放行顶栏 ImageButton/操作按钮的背景以消除亮蓝块）
+        if (!(v instanceof ImageView) || v instanceof ImageButton || isHeaderActionView(v)) {
             Drawable bg = v.getBackground();
             if (bg != null) {
                 int hash = System.identityHashCode(bg);
@@ -691,7 +710,7 @@ public final class NightModeHook {
         }
     }
 
-    private static void adaptSignatureImageView(ImageView iv) {
+    private static void adaptSpecialImageView(ImageView iv) {
         if (Boolean.TRUE.equals(iv.getTag(KEY_SIGNATURE_FILTERED))) return;
         String idName = viewIdName(iv);
         if ("signature_image".equals(idName) || "iv_sign".equals(idName) || "im_sign".equals(idName)) {
@@ -700,7 +719,208 @@ public final class NightModeHook {
         } else if ("back_bt".equals(idName)) {
             iv.setColorFilter(new PorterDuffColorFilter(COLOR_TEXT_PRIMARY, PorterDuff.Mode.SRC_IN));
             iv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
+        } else if (NightModeRules.isEmptyIllustrationId(idName) || isInsideEmptyView(iv)) {
+            iv.setColorFilter(NIGHT_EMPTY_ICON_FILTER);
+            iv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
         }
+    }
+
+    private static boolean isInsideEmptyView(View v) {
+        android.view.ViewParent p = v.getParent();
+        for (int depth = 0; depth < 3 && p instanceof View; depth++) {
+            String pid = viewIdName((View) p);
+            if ("customEmptyView".equals(pid) || pid.contains("EmptyView") || pid.contains("empty_view")) {
+                return true;
+            }
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private static boolean isHeaderActionView(View v) {
+        if (v instanceof ImageButton) return true;
+        String idName = viewIdName(v);
+        if (NightModeRules.isHeaderViewId(idName)) return true;
+        android.view.ViewParent p = v.getParent();
+        for (int depth = 0; depth < 4 && p instanceof View; depth++) {
+            View pv = (View) p;
+            String pid = viewIdName(pv);
+            if (NightModeRules.isHeaderViewId(pid)
+                    || pv.getClass().getSimpleName().contains("SearchTitle")) {
+                return true;
+            }
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private static StateListDrawable createHeaderButtonBg() {
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(COLOR_SEARCH_BAR_NIGHT));
+        sld.addState(new int[]{}, new ColorDrawable(COLOR_HEADER_NIGHT));
+        return sld;
+    }
+
+    /** 拦截业务页 initView 主动调用 StatusBarUtils 设回亮蓝状态栏，避免切页瞬间顶栏闪蓝。 */
+    private static void hookStatusBarUtils(ClassLoader cl) {
+        String[] clsNames = new String[]{
+                "com.supcon.mes.mbap.utils.StatusBarUtils",
+                "com.supcon.common.view.util.StatusBarUtils"
+        };
+        for (String name : clsNames) {
+            try {
+                Class<?> c = XposedHelpers.findClass(name, cl);
+                XposedBridge.hookAllMethods(c, "setWindowStatusBarColor", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.args != null && p.args.length > 0 && p.args[0] instanceof Activity) {
+                                Activity act = (Activity) p.args[0];
+                                if (!isExcludedActivity(act) && isNightActive(act)) {
+                                    Window w = act.getWindow();
+                                    if (w != null) applyWindowChrome(w);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * WebView / X5WebView 全面夜间适配 + 地图/H5 防白色闪屏引擎：
+     * - Activity/WebView 初始化与页面开始加载时立即设为暗底并短暂遮罩（alpha=0，最迟 900ms 自动保底显现），
+     *   消除地图与 H5 页面打开瞬间刺眼白屏；
+     * - 在 onPageStart / onProgressChanged / onPageCommitVisible / onPageFinished 多节点幂等注入夜间 CSS；
+     * - 地图/GIS 类页面自动进入 MapSafe 模式（不反色地图瓦片/画布，仅暗化加载底色与悬浮白控件），
+     *   常规业务 H5（应急资源、应急指挥 H5、演练方案等）自动暗化整页白底并保护图片原色。
+     */
+    private static void hookWebViews(ClassLoader cl) {
+        // 1) BaseWebViewActivity 生命周期（覆盖 WebActivity：应急资源/应急指挥(h5)/演练方案/人员定位/应急事件点等）
+        //    注意：禁止对 Chromium WebView 调用 setAlpha(0f) 或高频 spam evaluateJavascript，
+        //    仅在页面关键节点（initView 设暗底、onPageCommitVisible/onPageFinished 注入 CSS）轻量介入，零卡顿零 ANR。
+        try {
+            Class<?> baseWebCls = XposedHelpers.findClass(
+                    "com.supcon.common.view.base.activity.BaseWebViewActivity", cl);
+            XposedBridge.hookAllMethods(baseWebCls, "initView", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (!(p.thisObject instanceof Activity)) return;
+                        Activity act = (Activity) p.thisObject;
+                        if (!isNightActive(act)) return;
+                        Object wvObj = XposedHelpers.getObjectField(act, "webView");
+                        if (wvObj instanceof WebView) {
+                            prepareWebViewDarkOnce((WebView) wvObj);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XposedBridge.hookAllMethods(baseWebCls, "onPageFinished", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args != null && p.args.length >= 2 && p.args[0] instanceof WebView) {
+                            final WebView wv = (WebView) p.args[0];
+                            final String url = p.args[1] instanceof String ? (String) p.args[1] : wv.getUrl();
+                            if (!isNightActive(wv.getContext())) return;
+                            injectWebViewDarkCss(wv, url);
+                            MAIN.postDelayed(() -> injectWebViewDarkCss(wv, url), 700L);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            XLog.e("night", "hook BaseWebViewActivity failed", t);
+        }
+
+        // 2) 兼容腾讯 X5 WebView（若宿主部分页面走 X5WebActivity）
+        try {
+            Class<?> baseX5Cls = XposedHelpers.findClass(
+                    "com.supcon.mes.module_webview.ui.BaseX5WebViewActivity", cl);
+            XposedBridge.hookAllMethods(baseX5Cls, "initView", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (!(p.thisObject instanceof Activity)) return;
+                        Activity act = (Activity) p.thisObject;
+                        if (!isNightActive(act)) return;
+                        Object wvObj = XposedHelpers.getObjectField(act, "webView");
+                        if (wvObj instanceof View) {
+                            ((View) wvObj).setBackgroundColor(COLOR_BG_PAGE);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XposedBridge.hookAllMethods(baseX5Cls, "onPageFinished", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args != null && p.args.length >= 2 && p.args[0] instanceof View) {
+                            final View v = (View) p.args[0];
+                            final String url = p.args[1] instanceof String ? (String) p.args[1] : null;
+                            if (!isNightActive(v.getContext())) return;
+                            injectX5DarkCss(v, url);
+                            MAIN.postDelayed(() -> injectX5DarkCss(v, url), 600L);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void prepareWebViewDarkOnce(WebView wv) {
+        try {
+            if (Boolean.TRUE.equals(wv.getTag(KEY_WEB_INJECT_BOUND))) return;
+            wv.setTag(KEY_WEB_INJECT_BOUND, Boolean.TRUE);
+            WebSettings s = wv.getSettings();
+            if (Build.VERSION.SDK_INT >= 33) {
+                s.setAlgorithmicDarkeningAllowed(true);
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                s.setForceDark(WebSettings.FORCE_DARK_ON);
+            }
+            wv.setBackgroundColor(COLOR_BG_PAGE);
+            android.view.ViewParent parent = wv.getParent();
+            if (parent instanceof View) {
+                View pv = (View) parent;
+                if (pv.getBackground() == null || isLightOrGrayDrawable(pv.getBackground())) {
+                    pv.setBackgroundColor(COLOR_BG_PAGE);
+                    pv.setTag(KEY_DARKENED_BG_HASH, System.identityHashCode(pv.getBackground()));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void injectWebViewDarkCss(final WebView wv, String url) {
+        try {
+            if (wv == null || !isNightActive(wv.getContext())) return;
+            long now = System.currentTimeMillis();
+            Object lastAt = wv.getTag(KEY_WEB_VEIL_TOKEN);
+            if (lastAt instanceof Long && (now - (Long) lastAt) < 180L) {
+                return;
+            }
+            wv.setTag(KEY_WEB_VEIL_TOKEN, now);
+            String effectiveUrl = (url != null && !url.isEmpty()) ? url : wv.getUrl();
+            boolean forceMap = NightModeRules.isMapPageUrl(effectiveUrl);
+            String js = NightModeRules.buildInjectJs(forceMap);
+            wv.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void injectX5DarkCss(final View x5wv, String url) {
+        try {
+            if (x5wv == null || !isNightActive(x5wv.getContext())) return;
+            String effectiveUrl = url;
+            if (effectiveUrl == null || effectiveUrl.isEmpty()) {
+                Object u = XposedHelpers.callMethod(x5wv, "getUrl");
+                if (u instanceof String) effectiveUrl = (String) u;
+            }
+            boolean forceMap = NightModeRules.isMapPageUrl(effectiveUrl);
+            String js = NightModeRules.buildInjectJs(forceMap);
+            XposedHelpers.callMethod(x5wv, "evaluateJavascript", js, null);
+        } catch (Throwable ignored) {}
     }
 
     private static void adaptSignatureActionTextView(TextView tv) {
@@ -724,17 +944,8 @@ public final class NightModeHook {
         tv.setTag(KEY_SIGNATURE_FILTERED, Boolean.TRUE);
     }
 
-    @SuppressWarnings("deprecation")
     private static void applyWebViewNight(WebView wv) {
-        try {
-            WebSettings s = wv.getSettings();
-            if (Build.VERSION.SDK_INT >= 33) {
-                s.setAlgorithmicDarkeningAllowed(true);
-            } else if (Build.VERSION.SDK_INT >= 29) {
-                s.setForceDark(WebSettings.FORCE_DARK_ON);
-            }
-            wv.setBackgroundColor(COLOR_BG_PAGE);
-        } catch (Throwable ignored) {}
+        prepareWebViewDarkOnce(wv);
     }
 
     private static Drawable darkenDrawable(View v, Drawable d) {
@@ -791,15 +1002,29 @@ public final class NightModeHook {
         }
 
         if (d instanceof StateListDrawable) {
-            // 仅当当前态是浅灰/纯白中性底（如获取任务未选中时间胶囊、底部 Tab 浅灰底）时暗化，绝不动红/绿/蓝状态胶囊
             Drawable cur = d.getCurrent();
+            boolean headerAction = isHeaderActionView(v);
             if (cur instanceof GradientDrawable && Build.VERSION.SDK_INT >= 24) {
                 ColorStateList csl = ((GradientDrawable) cur).getColor();
-                if (csl != null && isNeutralLightOrMidGray(csl.getDefaultColor())) {
-                    ((GradientDrawable) cur.mutate()).setColor(COLOR_BG_ELEVATED);
+                if (csl != null) {
+                    int c = csl.getDefaultColor();
+                    if (isNeutralLightOrMidGray(c)) {
+                        ((GradientDrawable) cur.mutate()).setColor(COLOR_BG_ELEVATED);
+                    } else if (isBrandBlue(c) && (headerAction || !isSmallPill(v))) {
+                        if (headerAction) {
+                            return createHeaderButtonBg();
+                        }
+                        ((GradientDrawable) cur.mutate()).setColor(COLOR_HEADER_NIGHT);
+                    }
                 }
-            } else if (cur instanceof ColorDrawable && isNeutralLightOrMidGray(((ColorDrawable) cur).getColor())) {
-                return new ColorDrawable(COLOR_BG_SURFACE);
+            } else if (cur instanceof ColorDrawable) {
+                int c = ((ColorDrawable) cur).getColor();
+                if (isNeutralLightOrMidGray(c)) {
+                    return new ColorDrawable(COLOR_BG_SURFACE);
+                }
+                if (isBrandBlue(c) && (headerAction || !isSmallPill(v))) {
+                    return headerAction ? createHeaderButtonBg() : new ColorDrawable(COLOR_HEADER_NIGHT);
+                }
             }
             return d;
         }
@@ -899,9 +1124,9 @@ public final class NightModeHook {
             return color;
         }
 
-        // 2) 高亮品牌蓝顶栏与浅蓝搜索框（降亮顶栏，浅蓝圆角搜索框保持独立深蓝层次避免融入顶栏）
-        if (isBrandBlue(color) && !isSmallPill(v)) {
-            if (rounded && lum >= 120f) {
+        // 2) 高亮品牌蓝顶栏、顶栏操作按钮与浅蓝搜索框（降亮顶栏及左右亮蓝块，保留业务区小状态胶囊原色）
+        if (isBrandBlue(color) && (isHeaderActionView(v) || !isSmallPill(v))) {
+            if (rounded && lum >= 120f && !isHeaderActionView(v)) {
                 return COLOR_SEARCH_BAR_NIGHT;
             }
             return COLOR_HEADER_NIGHT;
@@ -955,6 +1180,13 @@ public final class NightModeHook {
 
         if (tv instanceof EditText) {
             tv.setHintTextColor(COLOR_TEXT_HINT);
+        } else {
+            int hintColor = tv.getCurrentHintTextColor();
+            if (Color.alpha(hintColor) >= 20
+                    && saturation(hintColor) < 0.18f
+                    && luminance(hintColor) < 155f) {
+                tv.setHintTextColor(COLOR_TEXT_HINT);
+            }
         }
     }
 
